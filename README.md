@@ -8,6 +8,18 @@
 
 ## 第一次使用
 
+### 下载与安装（Windows x64）
+
+在 GitHub 仓库的 **Releases** 页面下载发布文件：
+
+- `DictaScript-VoiceAssistant-1.0.0-windows-x64-setup.exe`：当前用户的安装包（不需要管理员权限），默认安装到 `%LOCALAPPDATA%\Programs\DictaScript-VoiceAssistant`，创建桌面/开始菜单快捷方式，并在“应用和功能”中登记卸载项。
+- `DictaScript-VoiceAssistant-1.0.0-windows-x64-portable.zip`：便携包；解压整个文件夹后运行其中的 `DictaScript.exe`，不要只复制单个 EXE。
+- `SHA256SUMS.txt`：发布文件的 SHA-256 校验值。安装包暂未进行商业代码签名，Windows SmartScreen 可能提示“未知发布者”；请先核对校验值，再选择信任并运行。
+
+发布包中的 SenseVoiceSmall 与 Silero VAD 模型分别遵循 `third-party-models/` 下的许可与署名，独立于本项目的 Apache-2.0 许可；源码仓库本身不包含模型权重。
+
+### 从源码或文件夹启动
+
 1. 项目根目录双击 **启动 DictaScript 原生版.cmd**，或者运行 `dist\DictaScript-Native\DictaScript.exe`。复制时带走整个 `DictaScript-Native` 文件夹，不能只复制 EXE。使用 Windows 10/11 x64 和 Microsoft Edge WebView2 Runtime，无需另装 Python、Node、Rust 或原 RPA 平台。
 2. 点 **说话** 或按 **Ctrl+Alt+D** 开始/结束语音，默认用本机 SenseVoice 识别；也可直接输入。可选单次、持续对话或长任务。先试“等待 200 毫秒”“打开计算器”“画一只鸭子”“去掉这只鸭子”。屏幕标注只画在助手的临时图层上，不改文件。
 3. **Ctrl+Alt+Q** 急停；执行中也可点停止，或在面板按 Esc。全局另支持快速按两次 Esc。停止会撤销未消费的脚本预览票据、拦截停止前的迟到启动/确认请求并中断语音播报，但不能撤销已经执行或已提交给服务的内容。持续对话可说“退出对话”。
