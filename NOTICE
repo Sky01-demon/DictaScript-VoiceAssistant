@@ -1,0 +1,25 @@
+DictaScript Standalone 1.0.0
+Copyright 2026 DictaScript (Free-RPA) contributors
+
+This product includes software developed by the DictaScript / Free-RPA
+contributors and is licensed under the Apache License, Version 2.0
+(see LICENSE).
+
+This standalone edition adapts the desktop assistant and selected Windows
+helpers for independent deployment. The model settings, credential storage,
+script compilation, playback, interface, packaging and tests have been
+modified. No installation of the originating platform is required.
+
+The native edition includes tauri-plugin-py-runtime and its tauri-runtime
+Python SDK, version 0.3.0, Copyright (c) 2026 kylin (MIT OR Apache-2.0).
+The native executable uses Tauri 2 and the Nuitka Runtime Library Exception
+applies to relevant runtime library portions as specified by Nuitka.
+
+Third-party components retain their own licenses. See THIRD-PARTY-NOTICES.md.
+The locally available SenseVoiceSmall and Silero VAD assets are not covered
+by the project license. Please verify authorization and all model and binary
+redistribution terms before distributing a packaged copy.
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the Apache License is provided on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.

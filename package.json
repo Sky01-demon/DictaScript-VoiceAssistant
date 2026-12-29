@@ -1,0 +1,8 @@
+{
+  "name": "dictascript-renderer-tests",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Optional offline WebView renderer test tooling, not an application dependency",
+  "scripts": {"test": "node scripts/check-voice-ux.mjs"},
+  "devDependencies": {"playwright": "1.62.1"}
+}

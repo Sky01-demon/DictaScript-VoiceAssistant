@@ -1,0 +1,7 @@
+{
+  "identifier": "main",
+  "description": "Only the embedded DictaScript window can call the app bridge.",
+  "windows": ["main"],
+  "local": true,
+  "permissions": ["allow-ds-call"]
+}

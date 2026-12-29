@@ -1,0 +1,370 @@
+"""Windows 窗口枚举与窗口级操作（纯 ctypes，不依赖第三方库）。"""
+from __future__ import annotations
+
+import ctypes
+import time
+from ctypes import wintypes as wt
+
+from .common import ensure_dpi_aware
+
+ensure_dpi_aware()
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+GWL_EXSTYLE = -20
+WS_EX_TOOLWINDOW = 0x00000080
+WS_EX_APPWINDOW = 0x00040000
+GW_OWNER = 4
+
+SW_HIDE = 0
+SW_SHOWNORMAL = 1
+SW_SHOWMINIMIZED = 2
+SW_MAXIMIZE = 3
+SW_SHOWNOACTIVATE = 4
+SW_SHOW = 5
+SW_MINIMIZE = 6
+SW_RESTORE = 9
+
+WM_CLOSE = 0x0010
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+EnumWindowsProc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+user32.EnumWindows.argtypes = [EnumWindowsProc, wt.LPARAM]
+user32.EnumWindows.restype = wt.BOOL
+user32.IsWindow.argtypes = [wt.HWND]
+user32.IsWindow.restype = wt.BOOL
+user32.IsWindowVisible.argtypes = [wt.HWND]
+user32.IsWindowVisible.restype = wt.BOOL
+user32.IsWindowEnabled.argtypes = [wt.HWND]
+user32.IsWindowEnabled.restype = wt.BOOL
+user32.IsIconic.argtypes = [wt.HWND]
+user32.IsIconic.restype = wt.BOOL
+user32.IsZoomed.argtypes = [wt.HWND]
+user32.IsZoomed.restype = wt.BOOL
+user32.GetForegroundWindow.restype = wt.HWND
+user32.GetWindow.argtypes = [wt.HWND, wt.UINT]
+user32.GetWindow.restype = wt.HWND
+user32.GetWindowTextLengthW.argtypes = [wt.HWND]
+user32.GetWindowTextLengthW.restype = ctypes.c_int
+user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+user32.GetWindowTextW.restype = ctypes.c_int
+user32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+user32.GetClassNameW.restype = ctypes.c_int
+user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+user32.GetWindowThreadProcessId.restype = wt.DWORD
+user32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
+user32.GetWindowLongW.restype = ctypes.c_long
+user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+user32.ShowWindow.restype = wt.BOOL
+user32.SetForegroundWindow.argtypes = [wt.HWND]
+user32.SetForegroundWindow.restype = wt.BOOL
+user32.BringWindowToTop.argtypes = [wt.HWND]
+user32.BringWindowToTop.restype = wt.BOOL
+user32.AttachThreadInput.argtypes = [wt.DWORD, wt.DWORD, wt.BOOL]
+user32.AttachThreadInput.restype = wt.BOOL
+user32.SetFocus.argtypes = [wt.HWND]
+user32.SetFocus.restype = wt.HWND
+user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+user32.PostMessageW.restype = wt.BOOL
+user32.MoveWindow.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.BOOL]
+user32.MoveWindow.restype = wt.BOOL
+user32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+user32.GetWindowRect.restype = wt.BOOL
+user32.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+user32.GetClientRect.restype = wt.BOOL
+user32.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
+user32.ClientToScreen.restype = wt.BOOL
+user32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+user32.SetWindowPos.restype = wt.BOOL
+user32.SendMessageTimeoutW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM, wt.UINT, wt.UINT, ctypes.POINTER(ctypes.c_size_t)]
+user32.SendMessageTimeoutW.restype = ctypes.c_size_t
+user32.MonitorFromWindow.argtypes = [wt.HWND, wt.DWORD]
+user32.MonitorFromWindow.restype = wt.HANDLE
+user32.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.c_void_p]
+user32.GetMonitorInfoW.restype = wt.BOOL
+kernel32.GetCurrentThreadId.restype = wt.DWORD
+kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+kernel32.OpenProcess.restype = wt.HANDLE
+kernel32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
+kernel32.QueryFullProcessImageNameW.restype = wt.BOOL
+kernel32.CloseHandle.argtypes = [wt.HANDLE]
+kernel32.CloseHandle.restype = wt.BOOL
+
+# 这些系统壳窗口对自动化没有意义，列表里过滤掉
+_SKIP_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Button", "Static"}
+
+_process_name_cache: dict[int, str] = {}
+
+
+class WindowError(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def _to_hwnd(hwnd: int) -> int:
+    try:
+        return int(hwnd)
+    except Exception:
+        raise WindowError("invalid_hwnd", f"无效的窗口句柄: {hwnd!r}")
+
+
+def exists(hwnd: int) -> bool:
+    try:
+        return bool(user32.IsWindow(_to_hwnd(hwnd)))
+    except Exception:
+        return False
+
+
+def _window_text(hwnd: int) -> str:
+    length = user32.GetWindowTextLengthW(hwnd)
+    if length <= 0:
+        return ""
+    buf = ctypes.create_unicode_buffer(length + 2)
+    user32.GetWindowTextW(hwnd, buf, length + 2)
+    return buf.value
+
+
+def _class_name(hwnd: int) -> str:
+    buf = ctypes.create_unicode_buffer(260)
+    n = user32.GetClassNameW(hwnd, buf, 260)
+    return buf.value if n else ""
+
+
+def _window_pid(hwnd: int) -> int:
+    pid = wt.DWORD(0)
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return int(pid.value)
+
+
+def process_name(pid: int) -> str:
+    """按 PID 取进程可执行文件名（带缓存）。"""
+    if pid in _process_name_cache:
+        return _process_name_cache[pid]
+    name = ""
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if handle:
+        try:
+            size = wt.DWORD(1024)
+            buf = ctypes.create_unicode_buffer(size.value)
+            if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                path = buf.value
+                name = path.replace("/", "\\").rstrip("\\").split("\\")[-1]
+        finally:
+            kernel32.CloseHandle(handle)
+    _process_name_cache[pid] = name
+    return name
+
+
+def _rect(hwnd: int) -> dict:
+    r = wt.RECT()
+    if not user32.GetWindowRect(hwnd, ctypes.byref(r)):
+        return {"x": 0, "y": 0, "width": 0, "height": 0}
+    return {
+        "x": int(r.left),
+        "y": int(r.top),
+        "width": max(0, int(r.right - r.left)),
+        "height": max(0, int(r.bottom - r.top)),
+    }
+
+
+def get_window_info(hwnd: int) -> dict:
+    hwnd = _to_hwnd(hwnd)
+    if not user32.IsWindow(hwnd):
+        raise WindowError("window_not_found", f"窗口已不存在（hwnd={hwnd}）")
+    pid = _window_pid(hwnd)
+    return {
+        "hwnd": int(hwnd),
+        "title": _window_text(hwnd),
+        "className": _class_name(hwnd),
+        "processName": process_name(pid),
+        "pid": pid,
+        "bounds": _rect(hwnd),
+        "visible": bool(user32.IsWindowVisible(hwnd)),
+        "enabled": bool(user32.IsWindowEnabled(hwnd)),
+        "minimized": bool(user32.IsIconic(hwnd)),
+        "maximized": bool(user32.IsZoomed(hwnd)),
+        "active": bool(user32.GetForegroundWindow() == hwnd),
+    }
+
+
+def _is_alt_tab_window(hwnd: int) -> bool:
+    """是否属于「任务栏/Alt+Tab 会显示」的普通应用窗口。"""
+    exstyle = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+    if exstyle & WS_EX_TOOLWINDOW and not (exstyle & WS_EX_APPWINDOW):
+        return False
+    if user32.GetWindow(hwnd, GW_OWNER):
+        return False
+    return True
+
+
+def list_windows(
+    visible_only: bool = True,
+    title_only: bool = False,
+    include_tool_windows: bool = False,
+    min_width: int = 0,
+    min_height: int = 0,
+) -> list[dict]:
+    """枚举顶层窗口（按 Z 序，前台的在前）。"""
+    foreground = user32.GetForegroundWindow()
+    hwnds: list[int] = []
+
+    def _cb(hwnd, _lparam):
+        hwnds.append(int(hwnd))
+        return True
+
+    user32.EnumWindows(EnumWindowsProc(_cb), 0)
+
+    out: list[dict] = []
+    for hwnd in hwnds:
+        try:
+            if visible_only and not user32.IsWindowVisible(hwnd):
+                continue
+            if not include_tool_windows and not _is_alt_tab_window(hwnd):
+                continue
+            title = _window_text(hwnd)
+            cls = _class_name(hwnd)
+            if cls in _SKIP_CLASSES:
+                continue
+            if title_only and not title:
+                continue
+            bounds = _rect(hwnd)
+            if min_width and bounds["width"] < min_width:
+                continue
+            if min_height and bounds["height"] < min_height:
+                continue
+            info = get_window_info(hwnd)
+            info["title"] = title
+            info["className"] = cls
+            info["active"] = bool(foreground == hwnd)
+            out.append(info)
+        except Exception:
+            continue
+    return out
+
+
+def find_windows(
+    process_name_filter: str = "",
+    title_contains: str = "",
+    title_exact: str = "",
+    class_name: str = "",
+    visible_only: bool = True,
+) -> list[dict]:
+    proc_key = (process_name_filter or "").lower().replace(".exe", "")
+    title_l = (title_contains or "").lower()
+    title_e = (title_exact or "").strip()
+    cls_key = (class_name or "").strip()
+    hits = []
+    for w in list_windows(visible_only=visible_only, include_tool_windows=True):
+        if proc_key and w["processName"].lower().replace(".exe", "") != proc_key:
+            continue
+        if title_e and w["title"] != title_e:
+            continue
+        if title_l and title_l not in w["title"].lower():
+            continue
+        if cls_key and w["className"] != cls_key:
+            continue
+        hits.append(w)
+    # 标题精确匹配的优先，其次有标题的
+    hits.sort(key=lambda x: (0 if (title_e and x["title"] == title_e) else 1, 0 if x["title"] else 1))
+    return hits
+
+
+def active_window() -> dict | None:
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+    try:
+        return get_window_info(hwnd)
+    except Exception:
+        return None
+
+
+def _require(hwnd: int) -> int:
+    h = _to_hwnd(hwnd)
+    if not user32.IsWindow(h):
+        raise WindowError("window_not_found", f"窗口已不存在（hwnd={h}）")
+    return h
+
+
+def activate(hwnd: int, timeout_ms: int = 800) -> dict:
+    """把窗口带到前台并尽量激活（绕过 Windows 前台锁）。"""
+    h = _require(hwnd)
+    if user32.IsIconic(h):
+        user32.ShowWindow(h, SW_RESTORE)
+    else:
+        user32.ShowWindow(h, SW_SHOW)
+    target_tid = user32.GetWindowThreadProcessId(h, None)
+    self_tid = kernel32.GetCurrentThreadId()
+    fg = user32.GetForegroundWindow()
+    fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+    attached_fg = False
+    attached_target = False
+    try:
+        if fg_tid and fg_tid != self_tid:
+            attached_fg = bool(user32.AttachThreadInput(self_tid, fg_tid, True))
+        if target_tid and target_tid != self_tid:
+            attached_target = bool(user32.AttachThreadInput(self_tid, target_tid, True))
+        user32.BringWindowToTop(h)
+        user32.SetForegroundWindow(h)
+        user32.SetFocus(h)
+    finally:
+        if attached_target:
+            user32.AttachThreadInput(self_tid, target_tid, False)
+        if attached_fg:
+            user32.AttachThreadInput(self_tid, fg_tid, False)
+
+    deadline = time.time() + max(0.1, timeout_ms / 1000.0)
+    while time.time() < deadline:
+        if user32.GetForegroundWindow() == h:
+            break
+        time.sleep(0.05)
+    info = get_window_info(h)
+    info["activated"] = bool(info["active"])
+    return info
+
+
+def minimize(hwnd: int) -> dict:
+    h = _require(hwnd)
+    user32.ShowWindow(h, SW_MINIMIZE)
+    time.sleep(0.08)
+    return get_window_info(h)
+
+
+def maximize(hwnd: int) -> dict:
+    h = _require(hwnd)
+    user32.ShowWindow(h, SW_MAXIMIZE)
+    time.sleep(0.12)
+    return get_window_info(h)
+
+
+def restore(hwnd: int) -> dict:
+    h = _require(hwnd)
+    user32.ShowWindow(h, SW_RESTORE)
+    time.sleep(0.12)
+    return get_window_info(h)
+
+
+def close_window(hwnd: int, wait_ms: int = 500) -> dict:
+    h = _require(hwnd)
+    user32.PostMessageW(h, WM_CLOSE, 0, 0)
+    deadline = time.time() + max(0.0, wait_ms / 1000.0)
+    while time.time() < deadline:
+        if not user32.IsWindow(h):
+            return {"hwnd": int(h), "closed": True}
+        time.sleep(0.05)
+    return {"hwnd": int(h), "closed": not bool(user32.IsWindow(h))}
+
+
+def move_resize(hwnd: int, x: int, y: int, width: int, height: int) -> dict:
+    h = _require(hwnd)
+    if user32.IsIconic(h):
+        user32.ShowWindow(h, SW_RESTORE)
+    ok = bool(user32.MoveWindow(h, int(x), int(y), max(1, int(width)), max(1, int(height)), True))
+    time.sleep(0.08)
+    info = get_window_info(h)
+    info["success"] = ok
+    return info

@@ -1,0 +1,3 @@
+[default]
+description = "Allows calling Python commands, exchanging events and reading the runtime status"
+permissions = ["allow-invoke", "allow-cancel", "allow-emit", "allow-status"]

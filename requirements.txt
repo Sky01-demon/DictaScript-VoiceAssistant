@@ -1,0 +1,23 @@
+# DictaScript 1.0.0, CPython 3.12 x64 on Windows. Runtime only.
+# Local speech recognition, endpoint detection, and recording
+numpy==2.5.5
+sherpa-onnx==2.0.4
+sherpa-onnx-core==2.0.4
+sounddevice==0.5.6
+webrtcvad-wheels==2.0.14.post1
+cffi==2.1.1
+pycparser==3.12
+
+# Windows UI automation, SAPI, and screenshots
+Pillow==13.0.0
+pywin32==312
+uiautomation==2.0.29
+comtypes==1.5.0
+
+# WebView2 UI and its .NET bridge
+pywebview==6.2.1
+pythonnet==3.2.1
+clr-loader==0.3.1
+bottle==0.13.5
+proxy-tools==0.1.0
+typing-extensions==4.16.0

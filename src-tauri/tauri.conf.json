@@ -1,0 +1,36 @@
+{
+  "productName": "DictaScript",
+  "version": "1.0.0",
+  "identifier": "io.dictascript.desktop",
+  "build": {
+    "frontendDist": "../desktop-agent/web"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "DictaScript",
+        "url": "index.html",
+        "width": 632,
+        "height": 260,
+        "decorations": false,
+        "resizable": false,
+        "maximizable": false,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "dragDropEnabled": false,
+        "devtools": false
+      }
+    ],
+    "security": {
+      "capabilities": ["main"],
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["../desktop-agent/assets/voice-assistant.ico"]
+  }
+}

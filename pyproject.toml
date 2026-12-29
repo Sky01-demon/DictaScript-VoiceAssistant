@@ -1,0 +1,26 @@
+[project]
+name = "dictascript-native"
+version = "1.0.0"
+requires-python = ">=3.12,<3.13"
+
+# scripts/build_engine.py builds from a closed project snapshot. The plugin
+# recognises only our snapshot modules as first-party code, never site-packages.
+[tool.tauri-runtime.build]
+entry = "tauri_sidecar.py"
+name = "engine"
+output = "output"
+harden = true
+nuitka-args = [
+  "--mingw64", "--experimental=force-accept-windows-gcc", "--lto=no",
+  "--python-flag=isolated", "--no-progressbar", "--enable-plugin=tk-inter",
+  "--include-package=comtypes", "--include-package=pydantic", "--include-package=typing_inspection",
+  "--include-package=rpa_backend", "--include-module=win32com.client", "--include-module=win32timezone",
+  "--include-module=webrtcvad", "--include-module=_webrtcvad", "--include-module=_cffi_backend",
+  "--include-module=_sounddevice_data", "--include-module=sherpa_onnx.lib._sherpa_onnx",
+  "--include-module=_dictascript_export", "--include-module=tkinter.font",
+  "--nofollow-import-to=webview,pythonnet,clr,clr_loader,ui,PyInstaller,nuitka,playwright",
+  "--nofollow-import-to=pytest,pydantic.mypy,pydantic.v1,comtypes.test,unittest.mock,win32com.test,numpy.tests",
+  "--nofollow-import-to=scipy,matplotlib,torch,pandas,cv2,IPython,notebook,pip,setuptools",
+  "--product-name=DictaScript", "--company-name=DictaScript", "--file-description=DictaScript Local Engine",
+  "--product-version=1.0.0.0", "--file-version=1.0.0.0"
+]
