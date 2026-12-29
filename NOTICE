@@ -16,9 +16,15 @@ The native executable uses Tauri 2 and the Nuitka Runtime Library Exception
 applies to relevant runtime library portions as specified by Nuitka.
 
 Third-party components retain their own licenses. See THIRD-PARTY-NOTICES.md.
-The locally available SenseVoiceSmall and Silero VAD assets are not covered
-by the project license. Please verify authorization and all model and binary
-redistribution terms before distributing a packaged copy.
+Native release packages include SenseVoiceSmall int8 ONNX assets
+(model.int8.onnx, tokens.txt), Copyright (C) 2023 Alibaba Group, from
+FunAudioLLM/SenseVoice and converted to ONNX by the sherpa-onnx project.
+They are licensed under the FunASR Model Open Source License Agreement v1.1;
+see third-party-models/FunASR-MODEL_LICENSE.txt.
+They also include Silero VAD (silero_vad.onnx), Copyright (c) 2020-present
+Silero Team, licensed under the MIT License; see
+third-party-models/Silero-VAD-LICENSE.txt.
+The model assets are not covered by the project's Apache-2.0 license.
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the Apache License is provided on an "AS IS" BASIS,

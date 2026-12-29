@@ -4,7 +4,7 @@
 
 ## 许可证
 
-本项目自有代码采用 **Apache License 2.0**（见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）。第三方组件、SDK 与模型资产按其各自许可和声明执行，详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。部分可选模型权重和预编译安装包受各自条款约束，需自行确认授权，不随本源码仓库分发。
+本项目自有代码采用 **Apache License 2.0**（见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）。第三方组件、SDK 与模型资产按其各自许可和声明执行，详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) 与 [第三方模型声明](third-party-models/README.md)。源码仓库不包含语音模型权重或预编译安装包；发布用安装包/便携包会随附对应第三方模型许可文本。
 
 ## 第一次使用
 
