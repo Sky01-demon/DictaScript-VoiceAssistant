@@ -70,6 +70,17 @@ await page.addInitScript(() => {
     script_record_stop:() => ({ok:false,error:'测试中不生成脚本。'}),
     script_record_discard:() => ({ok:false,error:'测试中不修改脚本。'}),
     script_save_result:() => ({ok:false,error:'只检查请求，不在此测试中保存。'}),
+    set_voice_preferences:(review,pause,adaptive,queue) => {
+      state.voice_review_before_send=review; state.voice_silence_ms=pause;
+      state.voice_endpoint_adaptive=adaptive;
+      if (queue !== undefined) state.voice_queue_enabled=queue;
+      return {ok:true,state:snapshot()};
+    },
+    voice_start:() => ({ok:false,error:'测试中不打开麦克风。'}),
+    voice_stop:() => ({ok:false,error:'测试中不结束录音。'}),
+    voice_cancel:() => ({ok:true}),
+    voice_queue_cancel:() => ({ok:true,cancelled:false}),
+    list_voice_input_devices:() => ({ok:true,devices:[]}),
     stop:() => ({ok:true}),
   };
   window.apiMethods = methods;
@@ -541,6 +552,62 @@ try {
     await page.keyboard.press('Escape');
     await el('scriptReplay').dispatchEvent('click');
     assert.deepEqual(await calls('script_replay'),[]);
+  });
+
+  await test('opt-in task-time voice queue: busy mic, queued chip and cancel without stopping task',async()=>{
+    await page.evaluate(()=>{
+      Object.assign(window.fixture,{voice_queue_enabled:true,voice_followup_allowed:true,
+        busy:true,phase:'executing',status:'正在执行当前任务…',status_kind:'executing'});
+      window.apiMethods.voice_start=()=>{
+        Object.assign(window.fixture,{voice_recording:true,voice_followup_recording:true,voice_followup_allowed:false,
+          status:'任务执行中 · 正在听下一句（说完加入队列，不打断当前任务）',status_kind:'thinking'});
+        return {ok:true,state:structuredClone(window.fixture)};
+      };
+      window.apiMethods.voice_queue_cancel=()=>{
+        Object.assign(window.fixture,{voice_queue_pending:false,voice_queue_text:'',voice_followup_allowed:true,
+          status:'已取消排队语音 · 当前任务继续',status_kind:'info'});
+        return {ok:true,cancelled:true,state:structuredClone(window.fixture)};
+      };
+    });
+    await poll();
+    assert.equal(await el('micText').innerText(),'排队说');
+    assert.equal(await el('micBtn').isDisabled(),false);
+    assert.match(await el('voiceHint').innerText(),/排队下一句/);
+    assert.ok(await el('voiceQueueChip').isHidden());
+    await el('micBtn').click();
+    await page.waitForFunction(()=>window.calls.some(c=>c[0]==='voice_start'));
+    assert.equal(await el('micText').innerText(),'说完了');
+    assert.match(await el('voiceQueueChipText').innerText(),/正在录下一句/);
+    await poll({voice_recording:false,voice_followup_recording:false,voice_followup_allowed:false,
+      voice_queue_pending:true,voice_queue_text:'关闭标签页',status:'下一句已排队：关闭标签页（当前任务结束后自动执行，可点排队条取消）',
+      status_kind:'thinking'});
+    assert.ok(await el('micBtn').isDisabled());
+    assert.match(await el('voiceQueueChipText').innerText(),/已排队：关闭标签页/);
+    assert.ok(await el('voiceQueueCancelBtn').isVisible());
+    await assertWithin(['voiceQueueChip','voiceQueueCancelBtn']);
+    for (const width of [360, 320]) {
+      await page.setViewportSize({width,height:590});
+      await assertWithin(['voiceQueueChip','voiceQueueCancelBtn','statusText','stopBtn']);
+    }
+    await page.setViewportSize({width:632,height:590});
+    await el('voiceQueueCancelBtn').click();
+    await page.waitForFunction(()=>window.calls.some(c=>c[0]==='voice_queue_cancel'));
+    assert.ok(await el('voiceQueueChip').isHidden());
+    assert.equal(await el('micText').innerText(),'排队说');
+    assert.equal(await el('micBtn').isDisabled(),false);
+  });
+
+  await test('voice queue experiment defaults off and persists through set_voice_preferences',async()=>{
+    await poll();
+    await el('settingsBtn').click();
+    await section('voicePrefs');
+    assert.equal(await el('voiceQueueBusy').isChecked(),false);
+    assert.match(await el('voiceQueueNote').innerText(),/默认关闭/);
+    await el('voiceQueueBusy').check();
+    await page.waitForFunction(()=>window.calls.some(c=>c[0]==='set_voice_preferences'));
+    assert.deepEqual(await calls('set_voice_preferences'),[['set_voice_preferences',false,500,true,true]]);
+    assert.ok(await el('voiceQueueBusy').isChecked());
+    assert.match(await el('voiceQueueNote').innerText(),/实验已开启/);
   });
   console.log(`${count-failures}/${count} passed; JS/network errors: ${JSON.stringify(errors)}`);
   if (failures || errors.length) process.exitCode = 1;

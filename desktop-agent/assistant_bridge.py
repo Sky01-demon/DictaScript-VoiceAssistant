@@ -144,6 +144,9 @@ class AssistantBridge:
         import script_library
         from script_runtime import MAX_STEPS
         with self.lock:
+            if (getattr(self, "_voice_queue", None) is not None
+                    or getattr(self, "_voice_queue_drain_pending", False)):
+                return _failure('有一条语音正在排队，请先取消排队或等它执行。')
             review=self._script_review
             if (self.agent.stop.event.is_set() or not review or not isinstance(review_id,str) or review[:2]!=(review_id,script_id)
                     or time.monotonic()>=review[3]):

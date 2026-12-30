@@ -1036,6 +1036,11 @@
   :where(html[data-theme="light"]) .stop-btn{background:var(--p-err-soft);color:var(--p-err);border:1px solid color-mix(in srgb,var(--p-err) 28%,transparent);border-radius:8px;box-shadow:none;}
   :where(html[data-theme="light"]) .stop-btn:hover{background:color-mix(in srgb,var(--p-err) 18%,transparent);}
   :where(html[data-theme="light"]) .grant-badge{background:var(--p-accent-soft);border-color:var(--p-accent-line);color:var(--p-accent);}
+  .voice-queue-chip{display:inline-flex; align-items:center; gap:3px; min-width:0; max-width:44%; height:20px; padding:0 3px 0 8px; border-radius:999px; background:rgba(167,139,250,.16); border:1px solid rgba(167,139,250,.42); color:#eee9ff; font-size:10px; font-weight:600; white-space:nowrap; flex:none;}
+  .voice-queue-chip .vq-text{min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
+  .voice-queue-chip .vq-cancel{border:0; background:transparent; color:inherit; cursor:pointer; width:16px; height:16px; padding:0; border-radius:50%; font-size:13px; line-height:16px; flex:none;}
+  .voice-queue-chip .vq-cancel:hover{background:rgba(255,255,255,.16);}
+  :where(html[data-theme="light"]) .voice-queue-chip{background:var(--p-accent-soft);border-color:var(--p-accent-line);color:var(--p-accent);}
   #agentPhaseChip{background:var(--p-accent-soft)!important;color:var(--p-accent)!important;border:1px solid var(--p-accent-line);font-size:12px!important;border-radius:8px!important;}
   .agent-btn{background:var(--p-surface-2);color:var(--p-text-2);border:1px solid var(--p-border);border-radius:7px;font-size:12px!important;}
   :where(html[data-theme="light"]) .footline{color:var(--p-faint);}
@@ -1478,6 +1483,10 @@
           <span class="vad-tip" id="vadTip">说完停顿会自动结束 · Esc 取消</span>
         </div>
         <button class="grant-badge hidden" id="grantBadge" title="永久授权已开启，点击设置可撤销">免确认已开</button>
+        <span class="voice-queue-chip hidden" id="voiceQueueChip" role="status" aria-live="polite">
+          <span class="vq-text" id="voiceQueueChipText"></span>
+          <button class="vq-cancel hidden" type="button" id="voiceQueueCancelBtn" title="取消排队语音（当前任务继续）" aria-label="取消排队语音">×</button>
+        </span>
         <span class="agent-chip hidden" id="agentPhaseChip" style="font-size:12px;padding:1px 6px;border-radius:8px;background:rgba(80,140,255,.16);white-space:nowrap;" title="智能体执行中可直接输入追加或纠正要求，回车后会在安全检查点处理">智能体</span>
         <button class="agent-btn hidden" id="agentPauseBtn" type="button" style="font-size:12px;padding:2px 7px;margin-left:4px;" title="暂停智能体执行">暂停</button>
         <button class="agent-btn hidden" id="agentResumeBtn" type="button" style="font-size:12px;padding:2px 7px;margin-left:4px;" title="继续执行已暂停的智能体任务">继续</button>
@@ -1860,6 +1869,10 @@
         <div class="pref-row">
           <label style="margin-left:0" title="短指令更快结束；长句自动容忍更长的自然停顿，仍以上方等待停顿为基准"><input type="checkbox" id="voiceAdaptive"> 自然端点：短句更快收尾，长句多留停顿</label>
         </div>
+        <div class="pref-row">
+          <label style="margin-left:0" title="实验功能，默认关闭。任务执行中可按语音热键或麦克风录下一句；智能体任务作为追加/纠正，其他任务完成后自动执行。"><input type="checkbox" id="voiceQueueBusy"> 实验：任务中可语音排队下一句</label>
+        </div>
+        <div class="net-note" id="voiceQueueNote">默认关闭。开启后，任务执行中按语音热键或麦克风可录下一句；智能体任务作为追加/纠正，其他任务完成后自动执行。</div>
         <div class="settings-label">麦克风 <span>测试只显示识别文字，不会操作电脑</span></div>
         <div class="model-row">
           <select class="model-select" id="voiceInputDevice" aria-label="麦克风选择"></select>
@@ -2229,7 +2242,7 @@
     'set_ui_theme', 'set_subtitle_size', 'preview_file',
     'retry_last_voice', 'set_voice_preferences', 'discard_voice', 'send_review', 'set_edge_snap',
     'set_continuous', 'set_mode', 'hotkey_toggle_voice', 'minimize', 'close_window',
-    'voice_start', 'voice_stop', 'voice_cancel', 'script_record_start', 'script_record_stop',
+    'voice_start', 'voice_stop', 'voice_cancel', 'voice_queue_cancel', 'script_record_start', 'script_record_stop',
     'script_record_status', 'script_record_discard', 'set_mini', 'set_edge_auto_hide', 'emergency_stop',
     'agent_pause', 'agent_resume', 'agent_steer', 'agent_state',
     'agent_save_last', 'agent_plan_list', 'agent_plan_preview', 'agent_plan_replay',
@@ -2824,10 +2837,17 @@
       }
       $('voicePause').value = String(pause);
       $('voiceAdaptive').checked = S.voice_endpoint_adaptive !== false;
+      $('voiceQueueBusy').checked = !!S.voice_queue_enabled;
     }
-    for (const id of ['reviewBeforeSend','voicePause','voiceAdaptive','edgeAutoHide','edgeSnap','voiceInputDevice']) {
+    for (const id of ['reviewBeforeSend','voicePause','voiceAdaptive','voiceQueueBusy','edgeAutoHide','edgeSnap','voiceInputDevice']) {
       $(id).disabled = voiceBlocked || pendingPrefs;
     }
+    const queueOn = !!S.voice_queue_enabled;
+    $('voiceQueueNote').textContent = !queueOn
+      ? '默认关闭。开启后，任务执行中按语音热键或麦克风可录下一句；智能体任务作为追加/纠正，其他任务完成后自动执行。'
+      : (S.voice_review_before_send
+        ? '已开启，但“先看文字”开启时任务中语音排队暂不可用。'
+        : '实验已开启：任务执行中按语音热键或麦克风录下一句；智能体任务作为追加/纠正，其他任务完成后自动执行。');
     const curTheme = S.ui_theme === 'light' ? 'light' : 'dark';
     for (const [tid, tval] of [['themeDarkBtn', 'dark'], ['themeLightBtn', 'light']]) {
       const tb = $(tid);
@@ -3112,6 +3132,29 @@
       setSettingsMsg(on ? '已开启自然端点：短指令更快结束，长句容忍停顿' : '已关闭自然端点：固定等待停顿', 'ok');
     } catch (e) {
       $('voiceAdaptive').checked = S.voice_endpoint_adaptive !== false;
+      const msg = String(e?.message || '');
+      setSettingsMsg(msg.startsWith('设置未保存') ? msg : '设置未保存：' + (msg || '请重试'), 'error');
+    } finally {
+      pendingPrefs = false;
+      if (settingsOpen) renderSettings();
+    }
+  }
+
+  async function changeVoiceQueueBusy() {
+    const a = api();
+    if (!a || !S || pendingPrefs) return;
+    const on = !!$('voiceQueueBusy').checked;
+    pendingPrefs = true;
+    try {
+      const r = await a.set_voice_preferences(!!S.voice_review_before_send, Number(S.voice_silence_ms || 500),
+        S.voice_endpoint_adaptive !== false, on);
+      if (!r?.ok) throw Error(r?.error || '设置未保存');
+      if (r.state) applyState(r.state);
+      setSettingsMsg(on
+        ? (S.voice_review_before_send ? '已开启实验功能；但“先看文字”开启时暂不可用' : '已开启实验功能：任务中可语音排队下一句')
+        : '已关闭任务中语音排队', on && S.voice_review_before_send ? 'info' : 'ok');
+    } catch (e) {
+      $('voiceQueueBusy').checked = !!S.voice_queue_enabled;
       const msg = String(e?.message || '');
       setSettingsMsg(msg.startsWith('设置未保存') ? msg : '设置未保存：' + (msg || '请重试'), 'error');
     } finally {
@@ -3495,6 +3538,29 @@
     }
   }
 
+  function renderVoiceQueue(st) {
+    const chip = $('voiceQueueChip');
+    if (!chip) return;
+    const rec = !!st.voice_followup_recording;
+    const busy = !!st.voice_followup_busy;
+    const pending = !!st.voice_queue_pending;
+    const draining = !!st.voice_queue_draining;
+    let text = '';
+    if (rec) text = '正在录下一句 · 说完加入队列';
+    else if (busy) text = '正在识别下一句…';
+    else if (pending) text = '已排队：' + (st.voice_queue_text || '下一句') +
+      (st.voice_tts_speaking ? ' · 播报后执行' : (st.busy ? ' · 完成后执行' : ' · 即将执行'));
+    else if (draining) text = '即将执行排队语音…';
+    chip.classList.toggle('hidden', !text);
+    if (text) {
+      const t = $('voiceQueueChipText');
+      if (t.textContent !== text) t.textContent = text;
+      t.title = text;
+    }
+    const cancel = $('voiceQueueCancelBtn');
+    cancel.classList.toggle('hidden', !(pending && !draining));
+  }
+
   function applyState(st) {
     if (!st) return;
     const prev = S;
@@ -3503,6 +3569,11 @@
     const review = !!st.voice_review;
     const attention = st.phase === 'confirm' || review;
     const recording = !!st.voice_recording, recognizing = !!st.voice_busy;
+    const followupRecording = !!st.voice_followup_recording;
+    const followupBusy = !!st.voice_followup_busy;
+    const queuePending = !!st.voice_queue_pending;
+    const queueDraining = !!st.voice_queue_draining;
+    const queueBlocksMic = queuePending || queueDraining;
     const active = !!(st.busy || recording || recognizing);
     if (pendingAction && (active || (attention && pendingAction !== 'review') || st.voice_test_busy || st.voice_test_active ||
         (prev && (st.phase !== prev.phase || JSON.stringify(prev.result) !== JSON.stringify(st.result))))) {
@@ -3601,11 +3672,14 @@
       (st.voice_toggle_hotkey || 'Ctrl+Alt+D').toUpperCase().replace('CTRL','Ctrl').replace('ALT','Alt');
     $('voiceHint').title = nativeKeys?.voice === false ? '语音快捷键未注册，请用说话按钮。' : hotkey;
     const ttsSpeaking = !!st.voice_tts_speaking;
+    const followHint = st.voice_followup_allowed ? ('任务中 ' + hotkey + ' 排队下一句') : '';
     $('voiceHint').textContent = !st.voice_enabled ? '键盘输入' :
       (ttsSpeaking && !recording && !recognizing) ? '播报中 · 点说话打断' :
-      review ? '等你核对' : st.continuous ?
-      (st.listening_paused ? '聆听已暂停' : '持续对话中') : st.voice_review_before_send ? '先核对文字' : hotkey;
-    $('cmdInput').placeholder = !st.voice_enabled ? '输入指令…' : recording ? (st.voice_auto_stop === false ? '说完后点「说完了」' : st.continuous ? '持续聆听中，点「小窗」可边说边操作' : '说完后自动识别，或点「说完了」') :
+      review ? '等你核对' : followupRecording ? '正在录下一句…' :
+      queuePending ? '下一句已排队' : followHint ? followHint :
+      st.continuous ? (st.listening_paused ? '聆听已暂停' : '持续对话中') :
+      st.voice_review_before_send ? '先核对文字' : hotkey;
+    $('cmdInput').placeholder = !st.voice_enabled ? '输入指令…' : recording ? (followupRecording ? (st.voice_auto_stop === false ? '说完后点「说完了」，加入队列' : '正在听下一句，说完自动加入队列…') : (st.voice_auto_stop === false ? '说完后点「说完了」' : st.continuous ? '持续聆听中，点「小窗」可边说边操作' : '说完后自动识别，或点「说完了」')) :
       recognizing ? '正在识别语音…' : st.continuous ? '说「退出对话」结束' : '输入指令，或点麦克风说话…';
     $('panel').classList.toggle('listening', recording || recognizing);
     $('panel').classList.toggle('busy', !!st.busy);
@@ -3618,15 +3692,17 @@
     if ($('statusText').textContent !== status) $('statusText').textContent = status;
     $('statusText').className = 'status-text ' + kind;
     $('statusDot').className = 'status-dot ' + (phase === 'idle' && !active ? 'ready' : kind);
+    renderVoiceQueue(st);
     renderAgentControls(st);
     renderSignal(st);
     const cstatus = $('compactStatus');
     if (cstatus && !$('inputError').textContent) {
-      const summary = recording ? (st.continuous ? '持续聆听中' : '正在听') + (st.voice_route === 'cloud' ? ' · 云端识别' : '') :
+      let summary = recording ? (followupRecording ? '正在听下一句' : (st.continuous ? '持续聆听中' : '正在听')) + (st.voice_route === 'cloud' ? ' · 云端识别' : '') :
         recognizing ? '正在识别语音…' : ttsSpeaking && !st.busy ? '正在播报 · 点麦克风打断' :
         st.busy ? (st.agent?.current_tool && st.agent?.running ? actNowText(st.agent) :
           (phase === 'executing' ? '正在执行…' : '正在处理…')) :
         status === '就绪' ? (st.voice_enabled ? hotkey + ' 说话' : '键盘输入') : status;
+      if (queuePending && !recording && !recognizing) summary = '下一句已排队 · ' + summary;
       if (cstatus.textContent !== summary) cstatus.textContent = summary;
       cstatus.title = st.status || '';
       cstatus.className = 'compact-status ' + kind + (recording ? ' listening' : '');
@@ -3664,7 +3740,7 @@
     if (inp.disabled !== !!st.busy) inp.disabled = !!st.busy;
     const send = $('sendBtn');
     send.classList.toggle('busy', !!st.busy);
-    send.disabled = active || testing || settingsOpen || submitting || (review && !reviewInserted) || !(compactMode ? $('compactInput') : inp).value.trim();
+    send.disabled = active || testing || settingsOpen || submitting || queueBlocksMic || (review && !reviewInserted) || !(compactMode ? $('compactInput') : inp).value.trim();
     send.title = review ? '发送修改后的指令 (Enter)' : '发送 (Enter)';
     const csend = $('compactSendBtn');
     if (csend) {
@@ -3674,16 +3750,22 @@
     const cinp = $('compactInput');
     if (cinp) cinp.disabled = !!st.busy || settingsOpen;
     const bargeBusy = ttsSpeaking && String(st.status || '').startsWith('正在打断播报');
+    const followupAllowed = !!st.voice_followup_allowed;
+    const followupActive = followupRecording || followupAllowed;
     const micEl = $('micBtn');
-    micEl.disabled = $('compactMicBtn').disabled = actionWaiting || togglingMic || bargeBusy || !!st.busy || recognizing || testing || review;
-    $('micText').textContent = togglingMic ? '请稍候' : recording ? '说完了' : recognizing ? '识别中' : bargeBusy ? '打断中…' : ttsSpeaking ? '打断播报' : '说话';
+    micEl.disabled = $('compactMicBtn').disabled = actionWaiting || togglingMic || bargeBusy ||
+      (!!st.busy && !followupActive) || recognizing || testing || review || queueBlocksMic;
+    $('micText').textContent = togglingMic ? '请稍候' : recording ? '说完了' : recognizing ? '识别中' : bargeBusy ? '打断中…' : ttsSpeaking ? '打断播报' : (st.busy && followupAllowed ? '排队说' : '说话');
     micEl.setAttribute('aria-pressed', recording);
-    micEl.setAttribute('aria-label', recording ? '结束录音并识别' : ttsSpeaking ? '打断播报并立即开始聆听' : '语音输入');
+    micEl.setAttribute('aria-label', recording ? '结束录音并识别' : ttsSpeaking ? '打断播报并立即开始聆听' : (st.busy && followupAllowed ? '任务中语音排队：说下一句' : '语音输入'));
     micEl.classList.toggle('recording', !!st.voice_recording);
     micEl.classList.toggle('busy', !!st.voice_busy);
     const voiceLabel = st.voice_route === 'cloud' ? '云端 ASR' : (st.voice_route === 'local' ? '本地 ASR' : (st.voice_route === 'sapi' ? 'SAPI 兼容' : '本机 AI · SenseVoice'));
     micEl.title = st.voice_recording ? '点击结束录音并识别；要放弃本次请点「取消录音」'
-      : (st.voice_busy ? '正在识别语音…' : bargeBusy ? '正在打断播报…' : ttsSpeaking ? '打断播报并立即开始聆听（可随时再点取消）' : '点击说话（' + voiceLabel + '）');
+      : (queuePending ? '已有一句语音在排队，请先取消排队或等它执行'
+        : queueDraining ? '正在开始执行排队语音，请稍候'
+        : st.voice_busy ? '正在识别语音…' : bargeBusy ? '正在打断播报…' : ttsSpeaking ? '打断播报并立即开始聆听（可随时再点取消）'
+        : (st.busy && followupAllowed ? '任务中语音排队：点击录下一句，完成后自动执行（' + voiceLabel + '）' : '点击说话（' + voiceLabel + '）'));
     const cmic = $('compactMicBtn');
     if (cmic) {
       cmic.classList.toggle('recording', !!st.voice_recording);
@@ -3694,7 +3776,9 @@
     }
     const lm = $('listenMeter');
     if (lm) {
-      $('vadTip').textContent = recognizing ? '取消后不会执行' : (st.voice_auto_stop === false ? '说完再点麦克风' : '停顿 ' + Number(st.voice_silence_ms || 500)/1000 + ' 秒后识别');
+      $('vadTip').textContent = recognizing ? (followupBusy ? '取消后不会排队' : '取消后不会执行') :
+        (followupRecording ? (st.voice_auto_stop === false ? '说完再点麦克风，加入队列' : '说完加入队列，不打断当前任务') :
+          (st.voice_auto_stop === false ? '说完再点麦克风' : '停顿 ' + Number(st.voice_silence_ms || 500)/1000 + ' 秒后识别'));
       lm.classList.toggle('hidden', !st.voice_recording && !st.voice_busy);
       if (st.voice_busy) {
         $('vadLabel').textContent = '正在识别…';
@@ -3872,7 +3956,8 @@
       return;
     }
     if (!S || S.busy || S.phase === 'confirm' || S.voice_recording || S.voice_busy || settingsOpen || submitting || togglingMic ||
-        S.voice_test_active || S.voice_test_busy || (S.voice_review && !reviewInserted)) return;
+        S.voice_test_active || S.voice_test_busy || S.voice_queue_pending || S.voice_queue_draining ||
+        (S.voice_review && !reviewInserted)) return;
     const a = api();
     if (!a) return;
     submitting = true;
@@ -4687,7 +4772,7 @@
   for (const id of ['cmdInput','compactInput']) $(id).addEventListener('input', () => {
     if (!S) return;
     const disabled = !!(S.busy || S.voice_recording || S.voice_busy || submitting ||
-        (S.voice_review && !reviewInserted) || !$(id).value.trim());
+        S.voice_queue_pending || S.voice_queue_draining || (S.voice_review && !reviewInserted) || !$(id).value.trim());
     $('sendBtn').disabled = $('compactSendBtn').disabled = disabled;
   });
   $('voiceMicTestCancel').addEventListener('click', cancelMicTest);
@@ -4730,11 +4815,14 @@
     rb.onclick = () => { callHost('agent_resume', []).catch(() => {}); };
   }
   async function toggleVoice() {
-    const a = api(); if (!a || !S || togglingMic || S.voice_busy || S.busy || S.voice_review) return;
+    const a = api();
+    if (!a || !S || togglingMic || S.voice_busy || S.voice_review) return;
+    if ((S.voice_queue_pending || S.voice_queue_draining) && !S.voice_recording) return;
+    if (S.busy && !S.voice_recording && !S.voice_followup_allowed) return;
     clearError();
     togglingMic = true;
     $('micBtn').disabled = $('compactMicBtn').disabled = true;
-    $('micText').textContent = S.voice_recording ? '结束中' : '准备中';
+    $('micText').textContent = S.voice_recording ? '结束中' : (S.busy ? '准备排队' : '准备中');
     try {
       const r = S.voice_recording ? await a.voice_stop() : await a.voice_start();
       if (r?.state) applyState(r.state);
@@ -4748,8 +4836,19 @@
       await refresh();
     }
   }
+  async function cancelVoiceQueue() {
+    const a = api();
+    if (!a || !S) return;
+    try {
+      const r = await a.voice_queue_cancel();
+      if (!r?.ok) throw Error(r?.error || '取消失败');
+      if (r.state) applyState(r.state);
+      await refresh();
+    } catch (e) { showError('取消排队失败：' + (e?.message || '请重试')); }
+  }
   $('micBtn').addEventListener('click', toggleVoice);
   $('compactMicBtn').addEventListener('click', toggleVoice);
+  $('voiceQueueCancelBtn').addEventListener('click', (e) => { e.stopPropagation(); void cancelVoiceQueue(); });
   $('compactInput').addEventListener('keydown', (e) => {
     if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.isComposing && !e.repeat) {
       if (historyNavigate(e.key === 'ArrowUp' ? -1 : 1, 'compact')) { e.preventDefault(); e.stopPropagation(); }
@@ -4771,6 +4870,7 @@
   $('themeDarkBtn').addEventListener('click', () => { void setTheme('dark'); });
   $('themeLightBtn').addEventListener('click', () => { void setTheme('light'); });
   $('voiceAdaptive').addEventListener('change', () => { void changeVoiceAdaptive(); });
+  $('voiceQueueBusy').addEventListener('change', () => { void changeVoiceQueueBusy(); });
   $('subtitleSize').addEventListener('change', () => { void changeSubtitleSize(); });
   $('scriptStart').addEventListener('click', () => void recordScript(false, true));
   $('scriptDiscardBtn').addEventListener('click', () => void recordScript(true));
@@ -5164,6 +5264,8 @@
     state: () => ({ ready: readySent, phase: S && S.phase, busy: S && S.busy, plan: !!(S && S.plan), result: S && S.result, status: S && S.status, model: S && S.model, settingsOpen, compact: compactMode, input: $('cmdInput').value,
       mode: S && S.mode, continuous: S && S.continuous, permanent_grant: S && S.permanent_grant, task: S && S.task, script_generating: S && S.script_generating,
       voice_enabled: S && S.voice_enabled, voice_recording: S && S.voice_recording, voice_busy: S && S.voice_busy, voice_route: S && S.voice_route, voice_model: S && S.voice_model, voice_transcript: S && S.voice_transcript,
+      voice_queue_enabled: S && S.voice_queue_enabled, voice_queue_pending: S && S.voice_queue_pending, voice_queue_text: S && S.voice_queue_text,
+      voice_followup_allowed: S && S.voice_followup_allowed, voice_followup_recording: S && S.voice_followup_recording, voice_followup_busy: S && S.voice_followup_busy,
       network_mode: S && S.network_mode, script_recording: S && S.script_recording, script_last: S && S.script_last }),
     submit: (t) => { if (t != null) $('cmdInput').value = String(t); send(); return true; },
     approve: () => { confirmPlan(true); return true; },

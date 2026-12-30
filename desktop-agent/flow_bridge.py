@@ -332,6 +332,9 @@ class FlowBridgeMixin:
         """Start background flow run under self.lock. Caller handles stop.reset()/review checks."""
         if self._closing:
             return _fail("助手正在关闭，无法启动流程。", "E_CLOSED")
+        if (getattr(self, "_voice_queue", None) is not None
+                or getattr(self, "_voice_queue_drain_pending", False)):
+            return _fail("有一条语音正在排队，请先取消排队或等它执行。", "E_BUSY")
         opts = options if isinstance(options, dict) else {}
         dry_run = opts.get("dry_run") is True
         step_mode = opts.get("step_mode") is True

@@ -48,6 +48,7 @@ DEFAULTS: dict[str, Any] = {
         "review_before_send": False,            # 可选：转写先给用户修改，不直接当指令执行
         "silence_ms": 500,                     # 说完后的结束静音阈值（毫秒）r21: 0.65→0.50s；>=450 防句中停顿被切成两条指令
         "endpoint_adaptive": True,              # Phase 4: 自然端点：短指令更快收尾、长句容忍自然停顿（不改变 silence_ms 基准）
+        "queue_while_busy": False,              # 实验：任务执行中可用语音热键/麦克风录下一句排队（默认关）
         "min_speech_ms": 250,                  # 有效语音至少这么久，过滤咳嗽/敲击声
         "no_speech_timeout_s": 10.0,           # 一直没说话则自动取消
         "continuous_idle_timeout_s": 0,        # 0 = 不因空闲退出；>0 只进入待机，仍保留持续对话模式

@@ -48,6 +48,7 @@ const METHODS: &[&str] = &[
     "set_ui_theme", "set_subtitle_size", "preview_file",
     "retry_last_voice", "set_voice_preferences", "discard_voice", "send_review", "set_edge_snap",
     "set_continuous", "set_mode", "hotkey_toggle_voice", "voice_start", "voice_stop", "voice_cancel",
+    "voice_queue_cancel",
     "script_record_start", "script_record_stop", "script_record_status", "script_record_discard",
     "set_mini", "set_edge_auto_hide", "emergency_stop",
     "agent_pause", "agent_resume", "agent_steer", "agent_state",

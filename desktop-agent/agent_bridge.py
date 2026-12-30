@@ -136,6 +136,9 @@ class AgentBridgeMixin:
         rt = self._rt_ensure()
         with self.lock:
             # Never reset stop here: a stop that arrived after preview must outlive Play.
+            if (getattr(self, "_voice_queue", None) is not None
+                    or getattr(self, "_voice_queue_drain_pending", False)):
+                return _fail("有一条语音正在排队，请先取消排队或等它执行。")
             if (self.agent.stop.event.is_set() or self._settings_locked() or self.state.get("continuous")
                     or self.state.get("script_generating")):
                 return _fail("请先停止录音、持续对话或当前操作，并确保本次预览后未按停止。")
