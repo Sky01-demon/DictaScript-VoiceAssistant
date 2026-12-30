@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import copy
 import json
+import re
+import urllib.parse
 
 import config
 import model_client as client
@@ -115,14 +117,79 @@ def list_models(cfg: dict, route: str) -> list[str]:
     return _catalogue(cfg, endpoint, key, timeout, local=route == "local", ollama=ollama)
 
 
-def list_voice_models(cfg: dict) -> list[str]:
-    """Do not fall back to a chat credential for an unconfigured ASR service."""
+# ASR-only filtering for generic /models catalogues. A provider's model list
+# commonly mixes chat, vision, TTS and embedding models; none of those can be
+# passed as a speech-recognition model. Realtime/omni/TTS families use other
+# protocols and are not accepted by the /audio/transcriptions path.
+_ASR_MODEL_HINT = re.compile(
+    r"(?:^|[^a-z0-9])(?:asr|stt)(?:[^a-z0-9]|$)|whisper|transcrib|transcription|"
+    r"sense[-_ ]?voice|paraformer|speech[-_ ]?(?:to[-_ ]?text|recognition)", re.I)
+_NON_ASR_MODEL_HINT = re.compile(
+    r"(?:^|[^a-z0-9])(?:tts|realtime|speech[-_ ]?to[-_ ]?speech)(?:[^a-z0-9]|$)|"
+    r"text[-_ ]?to[-_ ]?speech|audio[-_ ]?preview|omni|music|voice[-_ ]?clon|speech[-_ ]?synth", re.I)
+_DASHSCOPE_DEFAULT_ASR = "qwen-audio-3.0-asr-flash"
+
+
+def filter_voice_models(models) -> list[str]:
+    """Keep only names that explicitly identify non-realtime ASR models."""
+    out: list[str] = []
+    for item in models or []:
+        name = str(item or "").strip()
+        if not name or name in out:
+            continue
+        if _NON_ASR_MODEL_HINT.search(name) or not _ASR_MODEL_HINT.search(name):
+            continue
+        out.append(name)
+    return out
+
+
+def _is_dashscope_voice_host(url: str) -> bool:
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    return host in client._DASHSCOPE_HOSTS or host.endswith(".dashscope.aliyuncs.com")
+
+
+def voice_model_catalogue(cfg: dict) -> dict:
+    """Return ASR-only choices plus their provenance and an honest notice.
+
+    DashScope's generic compatible-mode catalogue does not enumerate its native
+    ASR models, so offer the built-in default there instead of calling a list
+    endpoint that only returns chat models. Generic gateways are filtered
+    strictly; an empty list is reported as empty rather than filled with text
+    models.
+    """
     _, _, key, timeout, _, _ = client._voice_cloud_target(cfg)
     cloud = cfg["voice"]["cloud"]
     if cloud.get("endpoint") or not cloud.get("base_url"):
         raise client.VoiceUnavailable("自定义语音识别端点不支持自动获取模型列表，请直接填写模型名称。")
-    url = client._openai_root(cloud["base_url"]) + "/models"
-    return _catalogue(cfg, url, key, timeout, local=False)
+    base = cloud["base_url"]
+    saved = str(cloud.get("model") or "").strip()
+    if _is_dashscope_voice_host(base):
+        models = [_DASHSCOPE_DEFAULT_ASR]
+        for name in filter_voice_models([saved]):
+            if name not in models:
+                models.append(name)
+        notice = "DashScope 的通用模型列表不提供语音识别模型；以上为内置推荐，可下拉选择或手动填写兼容的 ASR 模型 ID。"
+        if saved and saved not in models:
+            notice += " 当前填写的模型不是语音识别模型。"
+        return {"models": models, "source": "recommended",
+                "current": saved if saved in models else models[0], "notice": notice}
+    url = client._openai_root(base) + "/models"
+    service_names = _catalogue(cfg, url, key, timeout, local=False)
+    models = filter_voice_models(service_names)
+    if not models:
+        return {"models": [], "source": "service", "current": "",
+                "notice": "该服务的通用模型列表中没有语音识别（ASR/转写）模型；不会把文本模型当作语音模型。请手动填写 ASR 模型 ID，或改用本机 SenseVoice。"}
+    notice = ""
+    if saved and saved not in models:
+        notice = "当前填写的模型不在语音识别模型列表中，请选择或手动填写 ASR 模型 ID。"
+    return {"models": models, "source": "service",
+            "current": saved if saved in models else (models[0] if len(models) == 1 else ""),
+            "notice": notice}
+
+
+def list_voice_models(cfg: dict) -> list[str]:
+    """Compatibility wrapper used by older callers: returns ASR model IDs only."""
+    return voice_model_catalogue(cfg)["models"]
 
 
 def test_connection(cfg: dict, route: str) -> str:

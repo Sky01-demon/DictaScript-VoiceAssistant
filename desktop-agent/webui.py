@@ -3295,13 +3295,16 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
             cfg=copy.deepcopy(self.cfg)
             self._checking_model=True
         try:
-            _,current,_,_,_,protocol = model_client._voice_cloud_target(cfg)
-            models=model_settings.list_voice_models(cfg)
-            audio_like = [m for m in models if any(w in str(m).lower() for w in
-                                                    ("audio", "asr", "whisper", "transcrib", "sensevoice", "speech"))]
-            if audio_like:
-                models = audio_like
-            return {"ok": True, "models": models, "count": len(models), "current": current, "protocol": protocol}
+            _,_,_,_,_,protocol = model_client._voice_cloud_target(cfg)
+            catalogue=model_settings.voice_model_catalogue(cfg)
+            models=catalogue["models"]
+            if not models:
+                return {"ok":False,"models":[],"count":0,"current":"","protocol":protocol,
+                        "source":catalogue.get("source","service"),
+                        "error":catalogue.get("notice") or "没有可用语音识别模型，请手动填写 ASR 模型 ID。"}
+            return {"ok":True,"models":models,"count":len(models),
+                    "current":catalogue.get("current") or "","protocol":protocol,
+                    "source":catalogue.get("source","service"),"notice":catalogue.get("notice") or ""}
         except Exception:
             return {"ok":False,"error":"无法读取语音模型列表，请核对语音服务地址和密钥，或手动填写模型 ID。"}
         finally:

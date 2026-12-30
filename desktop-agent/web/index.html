@@ -2000,7 +2000,7 @@
       <div class="model-note warn" id="voiceAddressWarning" role="status"></div>
       <div class="model-row">
         <input class="model-select" id="voiceCloudModel" type="text" maxlength="120" placeholder="ASR 模型 ID：qwen-audio-3.0-asr-flash" aria-label="云端语音识别模型 ID">
-        <button class="btn ghost" id="voiceCloudModelsRefresh" type="button">拉取可用语音模型</button>
+        <button class="btn ghost" id="voiceCloudModelsRefresh" type="button">读取语音识别模型（ASR）</button>
       </div>
       <div class="model-row">
         <select class="model-select" id="voiceCloudModelSelect" aria-label="云端语音模型下拉选择"></select>
@@ -4407,14 +4407,21 @@
       const sel = $('voiceCloudModelSelect');
       sel.innerHTML = '';
       if (r && r.ok) {
-        for (const m of (r.models || [])) {
+        const models = Array.isArray(r.models) ? r.models : [];
+        for (const m of models) {
           const o = document.createElement('option');
           o.value = m; o.textContent = m; sel.appendChild(o);
         }
-        if (r.current) sel.value = r.current;
-        setSettingsMsg('已读取 ' + ((r.models || []).length) + ' 个可用语音模型；可下拉选择或手动填模型 ID', 'ok');
+        if (r.current && models.includes(r.current)) sel.value = r.current;
+        if (r.source === 'recommended') {
+          setSettingsMsg('已显示 ' + models.length + ' 个内置推荐 ASR 模型（非服务端列表）。' +
+            (r.notice ? ' ' + r.notice : '可下拉选择或手动填写兼容的语音识别模型 ID。'), 'info');
+        } else {
+          setSettingsMsg('已读取 ' + models.length + ' 个语音识别（ASR）模型' +
+            (r.notice ? '。' + r.notice : '；可下拉选择或手动填模型 ID'), r.notice ? 'info' : 'ok');
+        }
       } else {
-        const o = document.createElement('option'); o.value = ''; o.textContent = '未读取到列表（仍可手动填写模型 ID）';
+        const o = document.createElement('option'); o.value = ''; o.textContent = '未读取到语音模型（仍可手动填写 ASR 模型 ID）';
         sel.appendChild(o);
         setSettingsMsg((r && r.error) || '读取云端语音模型失败', 'error');
       }
