@@ -29,6 +29,14 @@ def _load_webui():
     return mod
 
 
+def _preload_webui():
+    """Warm the UI engine while WebView2 is still loading its page."""
+    try:
+        _load_webui()
+    except Exception:
+        pass
+
+
 def _allowed_methods() -> frozenset:
     cached = _CACHE.get('methods')
     if cached is None:
@@ -110,6 +118,10 @@ class Session:
         # request (e.g. a file dialog). Do not let those occupy stop workers.
         self._ordinary = ThreadPoolExecutor(8, thread_name_prefix='ds-api')
         self._priority = ThreadPoolExecutor(2, thread_name_prefix='ds-stop')
+        # Native host: overlap the expensive UI/engine imports with WebView2
+        # startup. Headless checks keep their deterministic lazy import path.
+        if not self.checking:
+            threading.Thread(target=_preload_webui, name='ds-ui-preload', daemon=True).start()
 
     def _init(self, handle: int, args):
         if len(args) > 1 or (args and not isinstance(args[0], dict)):

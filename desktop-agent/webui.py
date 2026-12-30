@@ -41,7 +41,18 @@ from app_icon import VOICE_NAME, set_app_identity  # noqa: E402
 import voice_reader  # noqa: E402
 from agent import DesktopAgent, RunHooks  # noqa: E402
 from config import ensure_data_dirs, save_config  # noqa: E402
-from voice_input import MicRecorder  # noqa: E402
+
+
+class _LazyMicRecorder:
+    """Defer NumPy/audio initialisation until the microphone is actually used."""
+
+    def __call__(self, *args, **kwargs):
+        from voice_input import MicRecorder as _Recorder
+        return _Recorder(*args, **kwargs)
+
+
+# Kept as a module attribute so existing callers and tests can replace it.
+MicRecorder = _LazyMicRecorder()
 
 from lazy_imports import LazyModule
 
@@ -1563,20 +1574,6 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
     def ready(self, meta: dict[str, Any] | None = None) -> dict[str, Any]:
         meta = meta or {}
         _error_log(f"ready() called meta={ {k: meta.get(k) for k in ('dpr', 'width', 'height')} }")
-        # Phase 5: warm the local ASR model only when voice is enabled and the
-        # local SenseVoice route is selected. Default (voice enabled) behavior
-        # starts warmup at the same point as Phase 4 so the model is ready by
-        # the first user turn; text-only setups skip the load entirely.
-        if not self._warmup_started:
-            self._warmup_started = True
-            if self._voice_warmup_enabled():
-                def _warm():
-                    try:
-                        from sensevoice_asr import warmup
-                        warmup(self.cfg)
-                    except Exception:
-                        pass
-                threading.Thread(target=_warm, name="voice-model-warmup", daemon=True).start()
         self.hwnd = self._resolve_hwnd()
         if host_window.bound() and not self.hwnd:
             raise RuntimeError('无法确认原生助手窗口。')
@@ -1593,7 +1590,30 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
         except Exception:
             pass
         _error_log(f"ready() geometry applied hwnd={self.hwnd} rect={self._rect()}")
-        return self.get_state()
+        state = self.get_state()
+        # Do not compete with initial paint/IPC before the first state is
+        # produced. The background model load starts just after this reply.
+        self._schedule_voice_warmup()
+        return state
+
+    def _schedule_voice_warmup(self, delay: float = 0.12) -> bool:
+        if self._warmup_started:
+            return False
+        self._warmup_started = True
+        if not self._voice_warmup_enabled():
+            return False
+
+        def _warm():
+            try:
+                if delay > 0:
+                    time.sleep(delay)
+                from sensevoice_asr import warmup
+                warmup(self.cfg)
+            except Exception:
+                pass
+
+        threading.Thread(target=_warm, name="voice-model-warmup", daemon=True).start()
+        return True
 
     def get_state(self, pulse: int | str | None = None) -> dict[str, Any]:
         """The orb and a live level meter do not need the settings/plan payload.

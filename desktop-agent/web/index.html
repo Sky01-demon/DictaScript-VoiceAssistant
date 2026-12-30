@@ -5136,7 +5136,7 @@
   // After the first handshake attempt, only an explicit click can reconnect.
   function discover() { if (discoveryTimer !== null && hostAvailable()) void announce(); }
   window.addEventListener('pywebviewready', discover);
-  discoveryTimer = setInterval(discover, 350);
+  discoveryTimer = setInterval(discover, 100);
   discover();
   setTimeout(() => { if (discoveryTimer !== null) void announce(); }, 3000);
 
