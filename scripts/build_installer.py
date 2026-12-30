@@ -26,11 +26,6 @@ MODEL_HASHES = {
     "engine/models/sensevoice-int8/silero_vad.onnx":
         "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
 }
-# Deployment-specific privacy markers are never committed to public source.
-# Maintainers supply them through a local untracked config during release builds.
-PRIVATE_PATTERNS = ()
-
-
 def sha256(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -51,14 +46,37 @@ def run(args: list[str], **kwargs) -> None:
     subprocess.run(args, check=True, **kwargs)
 
 
+def private_patterns() -> tuple[str, ...]:
+    """Load deployment-specific privacy markers outside the public source tree.
+
+    Maintainers keep one marker per line in the git-ignored
+    ``.qa/private-patterns.txt`` (or pass ``DICTASCRIPT_PRIVATE_PATTERNS`` /
+    ``DICTASCRIPT_PRIVATE_PATTERNS_FILE``).  Public checkouts have no private
+    markers and still print a clear scan result.
+    """
+    raw = os.environ.get("DICTASCRIPT_PRIVATE_PATTERNS", "")
+    patterns = [line.strip() for line in raw.splitlines() if line.strip()]
+    file_value = os.environ.get("DICTASCRIPT_PRIVATE_PATTERNS_FILE", "").strip()
+    paths = [Path(file_value)] if file_value else [ROOT / ".qa" / "private-patterns.txt"]
+    for path in paths:
+        try:
+            if path.is_file():
+                patterns.extend(line.strip() for line in path.read_text(encoding="utf-8").splitlines()
+                                if line.strip())
+        except OSError:
+            pass
+    return tuple(dict.fromkeys(patterns))
+
+
 def scan_private(stage: Path) -> None:
+    patterns = private_patterns()
     hits: list[str] = []
     for p in stage.rglob("*"):
         if not p.is_file():
             continue
         data = p.read_bytes()
         rel = p.relative_to(stage).as_posix()
-        for marker in PRIVATE_PATTERNS:
+        for marker in patterns:
             found = marker.encode("utf-8") in data or marker.encode("utf-16-le") in data
             if not found and marker.isascii():
                 found = marker.lower().encode("utf-8") in data.lower()
@@ -66,7 +84,8 @@ def scan_private(stage: Path) -> None:
                 hits.append(f"{rel}: {marker}")
     if hits:
         raise SystemExit("Privacy scan failed:\n" + "\n".join(hits[:30]))
-    print("PASS release privacy scan", flush=True)
+    suffix = f" ({len(patterns)} local markers)" if patterns else " (no local markers configured)"
+    print("PASS release privacy scan" + suffix, flush=True)
 
 
 def make_payload_zip(stage: Path, destination: Path) -> None:

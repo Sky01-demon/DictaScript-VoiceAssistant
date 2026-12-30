@@ -27,6 +27,7 @@ __pycache__/
 .qa/
 test-results/
 # Never commit user configuration, recordings, credentials or local profiles.
+private-patterns.txt
 settings.json
 *.key
 *.pem
