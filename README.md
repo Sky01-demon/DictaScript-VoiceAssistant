@@ -6,6 +6,10 @@
 
 本项目自有代码采用 **Apache License 2.0**（见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）。第三方组件、SDK 与模型资产按其各自许可和声明执行，详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) 与 [第三方模型声明](third-party-models/README.md)。源码仓库不包含语音模型权重或预编译安装包；发布用安装包/便携包会随附对应第三方模型许可文本。
 
+## 参与贡献与安全
+
+欢迎提交问题、修复和体验改进。开始前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [SECURITY.md](SECURITY.md)；安全漏洞请通过 GitHub 私密漏洞报告提交，**不要在公开 Issue、PR 或截图中附带 API Key、令牌、真实配置、录音、个人路径或业务数据**。所有贡献按 Apache License 2.0 授权。
+
 ## 第一次使用
 
 ### 下载与安装（Windows x64）

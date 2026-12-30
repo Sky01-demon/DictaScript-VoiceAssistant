@@ -1,0 +1,80 @@
+name: 缺陷报告
+description: 报告可复现的功能、兼容性或稳定性问题
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。提交前请先确认使用的是最新 Release，并**删除日志、截图与配置中的 API Key、令牌、个人路径、聊天/群组名称和业务数据**。安全漏洞请不要用此表单，见 [SECURITY.md](https://github.com/Sky01-demon/DictaScript-VoiceAssistant/blob/main/SECURITY.md)。
+  - type: input
+    id: version
+    attributes:
+      label: DictaScript 版本
+      description: 例如 1.0.4（安装包或便携包）
+      placeholder: "1.0.4"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: 安装方式
+      options:
+        - 安装包（setup.exe）
+        - 便携包（portable.zip）
+        - 从源码运行
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows 版本与缩放
+      description: 例如 Windows 11 23H2 x64，125% 缩放
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 受影响部分
+      options:
+        - 语音输入 / 识别 / 播报
+        - 持续对话 / 任务中语音排队
+        - 模型连接 / 设置
+        - 浏览器 / 网页操作
+        - Office / WPS / 文件导出
+        - 微信 / 其他应用窗口
+        - 脚本库 / 流程中心
+        - 安装 / 启动 / 性能 / 内存
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: 问题描述
+      description: 发生了什么？与预期有什么不同？
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 请使用合成数据或占位名称描述步骤，避免粘贴真实业务内容。
+      placeholder: |
+        1. 打开 ...
+        2. 输入 ...
+        3. 观察到 ...
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 脱敏后的错误信息或日志
+      description: 只保留定位问题所需的最小内容，先删除密钥、路径用户名、聊天内容和录音。
+      render: text
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 隐私确认
+      options:
+        - label: 我已检查并删除日志、截图、配置和示例中的 API Key、令牌、个人路径、聊天/群组名称、录音和业务数据。
+          required: true
