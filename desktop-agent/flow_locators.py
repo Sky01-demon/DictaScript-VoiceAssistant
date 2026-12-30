@@ -24,11 +24,15 @@ import ctypes
 import ctypes.wintypes as wt
 from io import BytesIO
 import os
+import sys
 import re
 import time
 from typing import Any, Callable
 
-import uiautomation as auto
+if sys.platform == "win32":
+    import uiautomation as auto
+else:
+    auto = None
 
 import tools_desktop
 import tools_browser
@@ -49,28 +53,31 @@ _UA_SELECT_FAMILY = ("ListItemControl", "RadioButtonControl", "TabItemControl", 
 # because other modules (e.g. webui, tools_system, app_launch) overwrite `GetWindowRect.argtypes`
 # with their own RECT subclasses on the shared instance, which makes `byref(wt.RECT())` raise
 # `ctypes.ArgumentError: expected LP_RECT instance instead of pointer to RECT` across threads.
-_u32 = ctypes.WinDLL("user32", use_last_error=True)
-_k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-_WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
-_u32.EnumWindows.argtypes = [_WNDENUMPROC, wt.LPARAM]
-_u32.EnumWindows.restype = wt.BOOL
-_u32.IsWindow.argtypes = [wt.HWND]
-_u32.IsWindow.restype = wt.BOOL
-_u32.IsWindowVisible.argtypes = [wt.HWND]
-_u32.IsWindowVisible.restype = wt.BOOL
-_u32.IsIconic.argtypes = [wt.HWND]
-_u32.IsIconic.restype = wt.BOOL
-_u32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
-_u32.GetWindowTextW.restype = ctypes.c_int
-_u32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
-_u32.GetClassNameW.restype = ctypes.c_int
-_u32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
-_u32.GetWindowThreadProcessId.restype = wt.DWORD
-_u32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
-_u32.GetWindowRect.restype = wt.BOOL
-_u32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
-_u32.ShowWindow.restype = wt.BOOL
+if sys.platform == "win32":
+    _u32 = ctypes.WinDLL("user32", use_last_error=True)
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
+    _u32.EnumWindows.argtypes = [_WNDENUMPROC, wt.LPARAM]
+    _u32.EnumWindows.restype = wt.BOOL
+    _u32.IsWindow.argtypes = [wt.HWND]
+    _u32.IsWindow.restype = wt.BOOL
+    _u32.IsWindowVisible.argtypes = [wt.HWND]
+    _u32.IsWindowVisible.restype = wt.BOOL
+    _u32.IsIconic.argtypes = [wt.HWND]
+    _u32.IsIconic.restype = wt.BOOL
+    _u32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+    _u32.GetWindowTextW.restype = ctypes.c_int
+    _u32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+    _u32.GetClassNameW.restype = ctypes.c_int
+    _u32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+    _u32.GetWindowThreadProcessId.restype = wt.DWORD
+    _u32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+    _u32.GetWindowRect.restype = wt.BOOL
+    _u32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+    _u32.ShowWindow.restype = wt.BOOL
 
+else:
+    _u32 = _k32 = _WNDENUMPROC = None
 _SELECTOR_RE = re.compile(r"^[a-zA-Z0-9#.\-_ \[\]=\"':>,+~()]*$")
 _VOLATILE_DIGITS_RE = re.compile(r"\d{3,}")
 

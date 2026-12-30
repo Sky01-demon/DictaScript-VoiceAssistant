@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import ctypes as C
+import sys
 from ctypes import wintypes as W
 
 
@@ -38,11 +39,17 @@ def _crypt(data: bytes, scope: str, *, decrypt: bool) -> bytes:
 
 
 def protect(value: str, scope: str) -> str:
+    if sys.platform == "darwin":
+        import macos_platform
+        return macos_platform.keychain_protect(value, scope)
     encrypted = _crypt(value.encode("utf-8"), scope, decrypt=False)
     return "dpapi:" + base64.b64encode(encrypted).decode("ascii")
 
 
 def unprotect(value: str, scope: str) -> str:
+    if sys.platform == "darwin":
+        import macos_platform
+        return macos_platform.keychain_unprotect(value, scope)
     if not value.startswith("dpapi:"):
         raise ValueError("Expected a protected key")
     encrypted = base64.b64decode(value[6:], validate=True)

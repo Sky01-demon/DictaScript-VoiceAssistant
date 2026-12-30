@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT"
+
+PYTHON_BIN="${PYTHON_BIN:-}"
+if [[ -z "$PYTHON_BIN" ]]; then
+  for cand in "$ROOT/.venv/bin/python" "/Users/ssd/.local/bin/python3.12" "$(command -v python3.12 || true)" "$(command -v python3 || true)"; do
+    if [[ -n "$cand" && -x "$cand" ]]; then
+      PYTHON_BIN="$cand"
+      break
+    fi
+  done
+fi
+
+if [[ ! -d "$ROOT/.venv" ]]; then
+  echo "==> Creating .venv with $PYTHON_BIN"
+  if command -v uv >/dev/null 2>&1; then
+    uv venv --python "$PYTHON_BIN" "$ROOT/.venv"
+  else
+    "$PYTHON_BIN" -m venv "$ROOT/.venv"
+  fi
+fi
+
+VENV_PY="$ROOT/.venv/bin/python"
+if [[ "${SKIP_INSTALL:-0}" != "1" ]]; then
+  echo "==> Installing macOS dependencies"
+  if command -v uv >/dev/null 2>&1; then
+    uv pip install --python "$VENV_PY" -r "$ROOT/requirements-macos.txt"
+  else
+    "$VENV_PY" -m pip install -r "$ROOT/requirements-macos.txt"
+  fi
+fi
+
+echo "==> Bytecode compilation check"
+"$VENV_PY" -m compileall -q desktop-agent src-python
+
+echo "==> Running macOS compatibility tests"
+PYTHONPATH="$ROOT/desktop-agent:$ROOT/src-python" DICTASCRIPT_KEYCHAIN_BACKEND=memory \
+  "$VENV_PY" -m pytest desktop-agent/tests/test_macos_compat.py -q
+
+echo "==> Building macOS DictaScript.app bundle with PyInstaller"
+rm -rf "$ROOT/build/DictaScript" "$ROOT/dist/DictaScript" "$ROOT/dist/DictaScript.app"
+"$VENV_PY" -m PyInstaller \
+  --noconfirm \
+  --clean \
+  --windowed \
+  --onedir \
+  --name DictaScript \
+  --osx-bundle-identifier com.dictascript.voiceassistant \
+  --paths "$ROOT/desktop-agent" \
+  --paths "$ROOT/src-python" \
+  --add-data "$ROOT/desktop-agent/web:web" \
+  --add-data "$ROOT/desktop-agent/assets:assets" \
+  --hidden-import macos_platform \
+  --hidden-import rpa_backend \
+  --hidden-import rpa_backend.common \
+  --hidden-import rpa_backend.screen_overlay \
+  --hidden-import rpa_backend.windows \
+  --hidden-import rpa_backend.desktop_ops \
+  --hidden-import rpa_backend.uia \
+  --hidden-import webview.platforms.cocoa \
+  --hidden-import Quartz \
+  --hidden-import sherpa_onnx \
+  --hidden-import sounddevice \
+  --hidden-import webrtcvad \
+  --exclude-module tkinter.test \
+  --exclude-module pytest \
+  --exclude-module win32com \
+  --exclude-module uiautomation \
+  --exclude-module pythonnet \
+  "$ROOT/desktop-agent/webui.py"
+
+echo "==> Built: $ROOT/dist/DictaScript.app"

@@ -14,23 +14,29 @@ SRC_PYTHON = ROOT / "src-python"
 if SRC_PYTHON.is_dir() and str(SRC_PYTHON) not in sys.path:
     sys.path.insert(0, str(SRC_PYTHON))
 
-import uiautomation as auto
+if sys.platform == "win32":
+    import uiautomation as auto
+else:
+    auto = None
 
 import host_window
 from tool_registry import ToolError, ToolSpec
 
-_u32 = ct.WinDLL("user32", use_last_error=True)
-_u32.IsWindow.argtypes = [wt.HWND]
-_u32.IsWindow.restype = wt.BOOL
-_u32.GetForegroundWindow.argtypes = []
-_u32.GetForegroundWindow.restype = wt.HWND
-_u32.GetAncestor.argtypes = [wt.HWND, wt.UINT]
-_u32.GetAncestor.restype = wt.HWND
-_u32.GetWindowThreadProcessId.argtypes = [wt.HWND, ct.POINTER(wt.DWORD)]
-_u32.GetWindowThreadProcessId.restype = wt.DWORD
-_u32.GetSystemMetrics.argtypes = [ct.c_int]
-_u32.GetSystemMetrics.restype = ct.c_int
+if sys.platform == "win32":
+    _u32 = ct.WinDLL("user32", use_last_error=True)
+    _u32.IsWindow.argtypes = [wt.HWND]
+    _u32.IsWindow.restype = wt.BOOL
+    _u32.GetForegroundWindow.argtypes = []
+    _u32.GetForegroundWindow.restype = wt.HWND
+    _u32.GetAncestor.argtypes = [wt.HWND, wt.UINT]
+    _u32.GetAncestor.restype = wt.HWND
+    _u32.GetWindowThreadProcessId.argtypes = [wt.HWND, ct.POINTER(wt.DWORD)]
+    _u32.GetWindowThreadProcessId.restype = wt.DWORD
+    _u32.GetSystemMetrics.argtypes = [ct.c_int]
+    _u32.GetSystemMetrics.restype = ct.c_int
 
+else:
+    _u32 = None
 _REFS_LOCK = threading.RLock()
 _REFS: dict[str, dict[str, Any]] = {}
 
@@ -41,6 +47,8 @@ def _backend():
 
 
 def _uia_run(fn: Callable[[], Any], timeout: float = 12.0) -> Any:
+    if sys.platform != 'win32':
+        raise ToolError('E_PLATFORM_UNSUPPORTED', 'Win32 UIA 桌面控件接口仅支持 Windows，当前 macOS 环境不可用。', safe_to_fallback=False)
     return _backend()._run_in_uia_thread(fn, timeout=timeout)
 
 

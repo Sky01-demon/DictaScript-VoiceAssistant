@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes as C
+import sys
 import time
 from ctypes import wintypes as W
 from functools import lru_cache
@@ -89,11 +90,17 @@ class _MonitorInfo(C.Structure):
     _fields_ = [('size', W.DWORD), ('monitor', W.RECT), ('work', W.RECT), ('flags', W.DWORD)]
 
 
-_u = C.WinDLL('user32', use_last_error=True)
-_monitor = _edge._bind(_u, 'MonitorFromPoint', W.HMONITOR, W.POINT, W.DWORD)
-_info = _edge._bind(_u, 'GetMonitorInfoW', W.BOOL, W.HMONITOR, C.POINTER(_MonitorInfo))
-_dpi = _edge._bind(C.WinDLL('shcore'), 'GetDpiForMonitor', W.LONG, W.HMONITOR, C.c_int,
-                  C.POINTER(W.UINT), C.POINTER(W.UINT))
+if sys.platform == 'win32':
+    _u = C.WinDLL('user32', use_last_error=True)
+    _monitor = _edge._bind(_u, 'MonitorFromPoint', W.HMONITOR, W.POINT, W.DWORD)
+    _info = _edge._bind(_u, 'GetMonitorInfoW', W.BOOL, W.HMONITOR, C.POINTER(_MonitorInfo))
+    _dpi = _edge._bind(C.WinDLL('shcore'), 'GetDpiForMonitor', W.LONG, W.HMONITOR, C.c_int,
+                      C.POINTER(W.UINT), C.POINTER(W.UINT))
+else:
+    _u = None
+    _monitor = None
+    _info = None
+    _dpi = None
 
 
 def _layout(x, y, kind):

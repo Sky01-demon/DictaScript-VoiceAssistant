@@ -7,6 +7,7 @@ layer. Only the desktop compositor knows the background behind the outer edge.
 from __future__ import annotations
 
 import ctypes as C
+import sys
 import math
 import queue
 import threading
@@ -72,42 +73,48 @@ class _Blend(C.Structure):
 
 
 # Keep these prototypes private: pywebview supplies its own ctypes structures.
-_u = C.WinDLL('user32', use_last_error=True)
-_g = C.WinDLL('gdi32', use_last_error=True)
+if sys.platform == "win32":
+    _u = C.WinDLL('user32', use_last_error=True)
+    _g = C.WinDLL('gdi32', use_last_error=True)
 
 
-def _bind(dll, name, result, *args):
-    fn = getattr(dll, name)
-    fn.restype, fn.argtypes = result, args
-    return fn
+    def _bind(dll, name, result, *args):
+        fn = getattr(dll, name)
+        fn.restype, fn.argtypes = result, args
+        return fn
 
 
-_create = _bind(_u, 'CreateWindowExW', W.HWND, W.DWORD, W.LPCWSTR, W.LPCWSTR, W.DWORD,
-                C.c_int, C.c_int, C.c_int, C.c_int, W.HWND, W.HMENU, W.HINSTANCE, C.c_void_p)
-_destroy = _bind(_u, 'DestroyWindow', W.BOOL, W.HWND)
-_visible = _bind(_u, 'IsWindowVisible', W.BOOL, W.HWND)
-_iconic = _bind(_u, 'IsIconic', W.BOOL, W.HWND)
-_rect = _bind(_u, 'GetWindowRect', W.BOOL, W.HWND, C.POINTER(W.RECT))
-_position = _bind(_u, 'SetWindowPos', W.BOOL, W.HWND, W.HWND, C.c_int, C.c_int, C.c_int, C.c_int, W.UINT)
-_update = _bind(_u, 'UpdateLayeredWindow', W.BOOL, W.HWND, W.HDC, C.POINTER(W.POINT),
-                C.POINTER(W.SIZE), W.HDC, C.POINTER(W.POINT), W.DWORD, C.POINTER(_Blend), W.DWORD)
-_make_dc = _bind(_g, 'CreateCompatibleDC', W.HDC, W.HDC)
-_delete_dc = _bind(_g, 'DeleteDC', W.BOOL, W.HDC)
-_make_bmp = _bind(_g, 'CreateDIBSection', W.HBITMAP, W.HDC, C.POINTER(_BitmapHeader),
-                  W.UINT, C.POINTER(C.c_void_p), W.HANDLE, W.DWORD)
-_select = _bind(_g, 'SelectObject', W.HGDIOBJ, W.HDC, W.HGDIOBJ)
-_delete = _bind(_g, 'DeleteObject', W.BOOL, W.HGDIOBJ)
-_peek = _bind(_u, 'PeekMessageW', W.BOOL, C.POINTER(W.MSG), W.HWND, W.UINT, W.UINT, W.UINT)
-_get = _bind(_u, 'GetMessageW', C.c_int, C.POINTER(W.MSG), W.HWND, W.UINT, W.UINT)
-_dispatch = _bind(_u, 'DispatchMessageW', C.c_ssize_t, C.POINTER(W.MSG))
-_post = _bind(_u, 'PostThreadMessageW', W.BOOL, W.DWORD, W.UINT, W.WPARAM, W.LPARAM)
-_set_prop = _bind(_u, 'SetPropW', W.BOOL, W.HWND, W.LPCWSTR, C.c_void_p)
-_rem_prop = _bind(_u, 'RemovePropW', C.c_void_p, W.HWND, W.LPCWSTR)
-_get_window = _bind(_u, 'GetWindow', W.HWND, W.HWND, W.UINT)
-_set_timer = _bind(_u, 'SetTimer', C.c_size_t, W.HWND, C.c_size_t, W.UINT, C.c_void_p)
-_kill_timer = _bind(_u, 'KillTimer', W.BOOL, W.HWND, C.c_size_t)
+    _create = _bind(_u, 'CreateWindowExW', W.HWND, W.DWORD, W.LPCWSTR, W.LPCWSTR, W.DWORD,
+                    C.c_int, C.c_int, C.c_int, C.c_int, W.HWND, W.HMENU, W.HINSTANCE, C.c_void_p)
+    _destroy = _bind(_u, 'DestroyWindow', W.BOOL, W.HWND)
+    _visible = _bind(_u, 'IsWindowVisible', W.BOOL, W.HWND)
+    _iconic = _bind(_u, 'IsIconic', W.BOOL, W.HWND)
+    _rect = _bind(_u, 'GetWindowRect', W.BOOL, W.HWND, C.POINTER(W.RECT))
+    _position = _bind(_u, 'SetWindowPos', W.BOOL, W.HWND, W.HWND, C.c_int, C.c_int, C.c_int, C.c_int, W.UINT)
+    _update = _bind(_u, 'UpdateLayeredWindow', W.BOOL, W.HWND, W.HDC, C.POINTER(W.POINT),
+                    C.POINTER(W.SIZE), W.HDC, C.POINTER(W.POINT), W.DWORD, C.POINTER(_Blend), W.DWORD)
+    _make_dc = _bind(_g, 'CreateCompatibleDC', W.HDC, W.HDC)
+    _delete_dc = _bind(_g, 'DeleteDC', W.BOOL, W.HDC)
+    _make_bmp = _bind(_g, 'CreateDIBSection', W.HBITMAP, W.HDC, C.POINTER(_BitmapHeader),
+                      W.UINT, C.POINTER(C.c_void_p), W.HANDLE, W.DWORD)
+    _select = _bind(_g, 'SelectObject', W.HGDIOBJ, W.HDC, W.HGDIOBJ)
+    _delete = _bind(_g, 'DeleteObject', W.BOOL, W.HGDIOBJ)
+    _peek = _bind(_u, 'PeekMessageW', W.BOOL, C.POINTER(W.MSG), W.HWND, W.UINT, W.UINT, W.UINT)
+    _get = _bind(_u, 'GetMessageW', C.c_int, C.POINTER(W.MSG), W.HWND, W.UINT, W.UINT)
+    _dispatch = _bind(_u, 'DispatchMessageW', C.c_ssize_t, C.POINTER(W.MSG))
+    _post = _bind(_u, 'PostThreadMessageW', W.BOOL, W.DWORD, W.UINT, W.WPARAM, W.LPARAM)
+    _set_prop = _bind(_u, 'SetPropW', W.BOOL, W.HWND, W.LPCWSTR, C.c_void_p)
+    _rem_prop = _bind(_u, 'RemovePropW', C.c_void_p, W.HWND, W.LPCWSTR)
+    _get_window = _bind(_u, 'GetWindow', W.HWND, W.HWND, W.UINT)
+    _set_timer = _bind(_u, 'SetTimer', C.c_size_t, W.HWND, C.c_size_t, W.UINT, C.c_void_p)
+    _kill_timer = _bind(_u, 'KillTimer', W.BOOL, W.HWND, C.c_size_t)
 
 
+else:
+    _u = _g = None
+    _create = _destroy = _visible = _iconic = _rect = _position = _update = None
+    _make_dc = _delete_dc = _make_bmp = _select = _delete = None
+    _peek = _get = _dispatch = _post = _set_prop = _rem_prop = _get_window = _set_timer = _kill_timer = None
 def _check(value):
     if not value:
         raise C.WinError(C.get_last_error())

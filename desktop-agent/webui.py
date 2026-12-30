@@ -93,14 +93,18 @@ _LOW_VALUE_TRANSCRIPT_RE = re.compile(
 )
 
 # Win32 constants / prototypes
-user32 = ctypes.windll.user32
-gdi32 = ctypes.windll.gdi32
-gdi32.CreateEllipticRgn.argtypes = [ctypes.c_int] * 4
-gdi32.CreateEllipticRgn.restype = wintypes.HANDLE
-gdi32.DeleteObject.argtypes = [wintypes.HANDLE]
-gdi32.DeleteObject.restype = wintypes.BOOL
-user32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.BOOL]
-user32.SetWindowRgn.restype = ctypes.c_int
+if sys.platform == "win32":
+    user32 = ctypes.windll.user32
+    gdi32 = ctypes.windll.gdi32
+    gdi32.CreateEllipticRgn.argtypes = [ctypes.c_int] * 4
+    gdi32.CreateEllipticRgn.restype = wintypes.HANDLE
+    gdi32.DeleteObject.argtypes = [wintypes.HANDLE]
+    gdi32.DeleteObject.restype = wintypes.BOOL
+    user32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.BOOL]
+    user32.SetWindowRgn.restype = ctypes.c_int
+else:
+    user32 = None
+    gdi32 = None
 GWL_STYLE = -16
 WS_CAPTION = 0x00C00000
 WS_THICKFRAME = 0x00040000
@@ -175,6 +179,9 @@ except Exception:
 
 
 def _screen_size() -> tuple[int, int]:
+    if sys.platform == "darwin":
+        import macos_platform
+        return macos_platform.screen_size()
     try:
         return int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1))
     except Exception:
@@ -183,6 +190,9 @@ def _screen_size() -> tuple[int, int]:
 
 def _virtual_screen_rect() -> tuple[int, int, int, int]:
     """(left, top, width, height) across all monitors (negative coords allowed)."""
+    if sys.platform == "darwin":
+        import macos_platform
+        return macos_platform.virtual_screen_rect()
     try:
         # SM_XVIRTUALSCREEN=76, SM_YVIRTUALSCREEN=77, SM_CXVIRTUALSCREEN=78, SM_CYVIRTUALSCREEN=79
         return (int(user32.GetSystemMetrics(76)), int(user32.GetSystemMetrics(77)),
@@ -669,6 +679,8 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
 
     # ------------------------------------------------------------------ window helpers
     def _resolve_hwnd(self) -> int | None:
+        if user32 is None:
+            return 0
         if host_window.bound():
             # Never use a cached HWND, title or JS-provided metadata for Tauri.
             return host_window.resolve()
@@ -5204,7 +5216,7 @@ def run_web_ui(cfg: dict[str, Any], config_path: str | None = None, *, on_start=
                 _error_log("single-instance: " + detail)
         except Exception as exc:  # noqa: BLE001
             _error_log(f"single-instance guard failed: {type(exc).__name__}: {exc}")
-        if not set_app_identity():
+        if sys.platform == 'win32' and not set_app_identity():
             _error_log('Windows taskbar identity unavailable; using executable identity')
     try:
         import webview
@@ -5267,7 +5279,7 @@ def run_web_ui(cfg: dict[str, Any], config_path: str | None = None, *, on_start=
         except Exception:
             pass
         _error_log("run_web_ui: webview.start entering")
-        webview.start(gui="edgechromium", debug=False)
+        webview.start(gui="cocoa" if sys.platform == "darwin" else "edgechromium", debug=False)
         _error_log("run_web_ui: webview.start returned normally")
     except Exception as exc:  # noqa: BLE001
         _error_log(f"webview.start failed: {type(exc).__name__}: {exc}")

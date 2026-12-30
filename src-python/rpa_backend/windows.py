@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import sys
 import time
 from ctypes import wintypes as wt
 
@@ -9,93 +10,113 @@ from .common import ensure_dpi_aware
 
 ensure_dpi_aware()
 
-user32 = ctypes.WinDLL("user32", use_last_error=True)
-kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+if sys.platform == 'win32':
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
-GWL_EXSTYLE = -20
-WS_EX_TOOLWINDOW = 0x00000080
-WS_EX_APPWINDOW = 0x00040000
-GW_OWNER = 4
+    GWL_EXSTYLE = -20
+    WS_EX_TOOLWINDOW = 0x00000080
+    WS_EX_APPWINDOW = 0x00040000
+    GW_OWNER = 4
 
-SW_HIDE = 0
-SW_SHOWNORMAL = 1
-SW_SHOWMINIMIZED = 2
-SW_MAXIMIZE = 3
-SW_SHOWNOACTIVATE = 4
-SW_SHOW = 5
-SW_MINIMIZE = 6
-SW_RESTORE = 9
+    SW_HIDE = 0
+    SW_SHOWNORMAL = 1
+    SW_SHOWMINIMIZED = 2
+    SW_MAXIMIZE = 3
+    SW_SHOWNOACTIVATE = 4
+    SW_SHOW = 5
+    SW_MINIMIZE = 6
+    SW_RESTORE = 9
 
-WM_CLOSE = 0x0010
-PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    WM_CLOSE = 0x0010
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
-EnumWindowsProc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    EnumWindowsProc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
 
-user32.EnumWindows.argtypes = [EnumWindowsProc, wt.LPARAM]
-user32.EnumWindows.restype = wt.BOOL
-user32.IsWindow.argtypes = [wt.HWND]
-user32.IsWindow.restype = wt.BOOL
-user32.IsWindowVisible.argtypes = [wt.HWND]
-user32.IsWindowVisible.restype = wt.BOOL
-user32.IsWindowEnabled.argtypes = [wt.HWND]
-user32.IsWindowEnabled.restype = wt.BOOL
-user32.IsIconic.argtypes = [wt.HWND]
-user32.IsIconic.restype = wt.BOOL
-user32.IsZoomed.argtypes = [wt.HWND]
-user32.IsZoomed.restype = wt.BOOL
-user32.GetForegroundWindow.restype = wt.HWND
-user32.GetWindow.argtypes = [wt.HWND, wt.UINT]
-user32.GetWindow.restype = wt.HWND
-user32.GetWindowTextLengthW.argtypes = [wt.HWND]
-user32.GetWindowTextLengthW.restype = ctypes.c_int
-user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
-user32.GetWindowTextW.restype = ctypes.c_int
-user32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
-user32.GetClassNameW.restype = ctypes.c_int
-user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
-user32.GetWindowThreadProcessId.restype = wt.DWORD
-user32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
-user32.GetWindowLongW.restype = ctypes.c_long
-user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
-user32.ShowWindow.restype = wt.BOOL
-user32.SetForegroundWindow.argtypes = [wt.HWND]
-user32.SetForegroundWindow.restype = wt.BOOL
-user32.BringWindowToTop.argtypes = [wt.HWND]
-user32.BringWindowToTop.restype = wt.BOOL
-user32.AttachThreadInput.argtypes = [wt.DWORD, wt.DWORD, wt.BOOL]
-user32.AttachThreadInput.restype = wt.BOOL
-user32.SetFocus.argtypes = [wt.HWND]
-user32.SetFocus.restype = wt.HWND
-user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
-user32.PostMessageW.restype = wt.BOOL
-user32.MoveWindow.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.BOOL]
-user32.MoveWindow.restype = wt.BOOL
-user32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
-user32.GetWindowRect.restype = wt.BOOL
-user32.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
-user32.GetClientRect.restype = wt.BOOL
-user32.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
-user32.ClientToScreen.restype = wt.BOOL
-user32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
-user32.SetWindowPos.restype = wt.BOOL
-user32.SendMessageTimeoutW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM, wt.UINT, wt.UINT, ctypes.POINTER(ctypes.c_size_t)]
-user32.SendMessageTimeoutW.restype = ctypes.c_size_t
-user32.MonitorFromWindow.argtypes = [wt.HWND, wt.DWORD]
-user32.MonitorFromWindow.restype = wt.HANDLE
-user32.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.c_void_p]
-user32.GetMonitorInfoW.restype = wt.BOOL
-kernel32.GetCurrentThreadId.restype = wt.DWORD
-kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
-kernel32.OpenProcess.restype = wt.HANDLE
-kernel32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
-kernel32.QueryFullProcessImageNameW.restype = wt.BOOL
-kernel32.CloseHandle.argtypes = [wt.HANDLE]
-kernel32.CloseHandle.restype = wt.BOOL
+    user32.EnumWindows.argtypes = [EnumWindowsProc, wt.LPARAM]
+    user32.EnumWindows.restype = wt.BOOL
+    user32.IsWindow.argtypes = [wt.HWND]
+    user32.IsWindow.restype = wt.BOOL
+    user32.IsWindowVisible.argtypes = [wt.HWND]
+    user32.IsWindowVisible.restype = wt.BOOL
+    user32.IsWindowEnabled.argtypes = [wt.HWND]
+    user32.IsWindowEnabled.restype = wt.BOOL
+    user32.IsIconic.argtypes = [wt.HWND]
+    user32.IsIconic.restype = wt.BOOL
+    user32.IsZoomed.argtypes = [wt.HWND]
+    user32.IsZoomed.restype = wt.BOOL
+    user32.GetForegroundWindow.restype = wt.HWND
+    user32.GetWindow.argtypes = [wt.HWND, wt.UINT]
+    user32.GetWindow.restype = wt.HWND
+    user32.GetWindowTextLengthW.argtypes = [wt.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.restype = ctypes.c_int
+    user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wt.DWORD
+    user32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
+    user32.GetWindowLongW.restype = ctypes.c_long
+    user32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wt.BOOL
+    user32.SetForegroundWindow.argtypes = [wt.HWND]
+    user32.SetForegroundWindow.restype = wt.BOOL
+    user32.BringWindowToTop.argtypes = [wt.HWND]
+    user32.BringWindowToTop.restype = wt.BOOL
+    user32.AttachThreadInput.argtypes = [wt.DWORD, wt.DWORD, wt.BOOL]
+    user32.AttachThreadInput.restype = wt.BOOL
+    user32.SetFocus.argtypes = [wt.HWND]
+    user32.SetFocus.restype = wt.HWND
+    user32.PostMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+    user32.PostMessageW.restype = wt.BOOL
+    user32.MoveWindow.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.BOOL]
+    user32.MoveWindow.restype = wt.BOOL
+    user32.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+    user32.GetWindowRect.restype = wt.BOOL
+    user32.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+    user32.GetClientRect.restype = wt.BOOL
+    user32.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
+    user32.ClientToScreen.restype = wt.BOOL
+    user32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+    user32.SetWindowPos.restype = wt.BOOL
+    user32.SendMessageTimeoutW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM, wt.UINT, wt.UINT, ctypes.POINTER(ctypes.c_size_t)]
+    user32.SendMessageTimeoutW.restype = ctypes.c_size_t
+    user32.MonitorFromWindow.argtypes = [wt.HWND, wt.DWORD]
+    user32.MonitorFromWindow.restype = wt.HANDLE
+    user32.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.c_void_p]
+    user32.GetMonitorInfoW.restype = wt.BOOL
+    kernel32.GetCurrentThreadId.restype = wt.DWORD
+    kernel32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    kernel32.OpenProcess.restype = wt.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
+    kernel32.QueryFullProcessImageNameW.restype = wt.BOOL
+    kernel32.CloseHandle.argtypes = [wt.HANDLE]
+    kernel32.CloseHandle.restype = wt.BOOL
 
-# 这些系统壳窗口对自动化没有意义，列表里过滤掉
-_SKIP_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Button", "Static"}
+    # 这些系统壳窗口对自动化没有意义，列表里过滤掉
+    _SKIP_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Button", "Static"}
 
-_process_name_cache: dict[int, str] = {}
+    _process_name_cache: dict[int, str] = {}
+else:
+    user32 = None
+    kernel32 = None
+    GWL_EXSTYLE = None
+    WS_EX_TOOLWINDOW = None
+    WS_EX_APPWINDOW = None
+    GW_OWNER = None
+    SW_HIDE = None
+    SW_SHOWNORMAL = None
+    SW_SHOWMINIMIZED = None
+    SW_MAXIMIZE = None
+    SW_SHOWNOACTIVATE = None
+    SW_SHOW = None
+    SW_MINIMIZE = None
+    SW_RESTORE = None
+    WM_CLOSE = None
+    PROCESS_QUERY_LIMITED_INFORMATION = None
+    EnumWindowsProc = None
+    _SKIP_CLASSES = None
 
 
 class WindowError(Exception):

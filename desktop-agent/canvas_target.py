@@ -6,6 +6,7 @@ never be silently redirected. No screenshot or focus change is required.
 from __future__ import annotations
 
 import ctypes
+import sys
 import os
 import time
 from ctypes import wintypes as wt
@@ -18,35 +19,38 @@ _CANVAS_INSET = 12
 _BAR_CLEARANCE = 14
 _BAR_TITLE = VOICE_NAME
 _MOVE_FLAGS = 0x0001 | 0x0004 | 0x0010  # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
-_u = ctypes.WinDLL('user32', use_last_error=True)
-_k = ctypes.WinDLL('kernel32', use_last_error=True)
-_u.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
-_u.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
-_u.WindowFromPoint.argtypes = [wt.POINT]
-_u.WindowFromPoint.restype = wt.HWND
-_u.GetAncestor.argtypes = [wt.HWND, wt.UINT]
-_u.GetAncestor.restype = wt.HWND
-_u.GetForegroundWindow.restype = wt.HWND
-_u.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
-_u.FindWindowW.restype = wt.HWND
-_u.IsWindowVisible.argtypes = [wt.HWND]
-_u.IsIconic.argtypes = [wt.HWND]
-_u.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
-_u.IsWindow.argtypes = [wt.HWND]
-_u.IsWindow.restype = wt.BOOL
-_u.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
-_u.GetWindowThreadProcessId.restype = wt.DWORD
-_u.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int,
-                           ctypes.c_int, ctypes.c_int, ctypes.c_uint]
-_u.SetWindowPos.restype = wt.BOOL
-_k.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
-_k.OpenProcess.restype = wt.HANDLE
-_k.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
-_k.QueryFullProcessImageNameW.restype = wt.BOOL
-_k.CloseHandle.argtypes = [wt.HANDLE]
-_k.CloseHandle.restype = wt.BOOL
+if sys.platform == "win32":
+    _u = ctypes.WinDLL('user32', use_last_error=True)
+    _k = ctypes.WinDLL('kernel32', use_last_error=True)
+    _u.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+    _u.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
+    _u.WindowFromPoint.argtypes = [wt.POINT]
+    _u.WindowFromPoint.restype = wt.HWND
+    _u.GetAncestor.argtypes = [wt.HWND, wt.UINT]
+    _u.GetAncestor.restype = wt.HWND
+    _u.GetForegroundWindow.restype = wt.HWND
+    _u.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
+    _u.FindWindowW.restype = wt.HWND
+    _u.IsWindowVisible.argtypes = [wt.HWND]
+    _u.IsIconic.argtypes = [wt.HWND]
+    _u.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+    _u.IsWindow.argtypes = [wt.HWND]
+    _u.IsWindow.restype = wt.BOOL
+    _u.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+    _u.GetWindowThreadProcessId.restype = wt.DWORD
+    _u.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int,
+                               ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+    _u.SetWindowPos.restype = wt.BOOL
+    _k.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    _k.OpenProcess.restype = wt.HANDLE
+    _k.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
+    _k.QueryFullProcessImageNameW.restype = wt.BOOL
+    _k.CloseHandle.argtypes = [wt.HANDLE]
+    _k.CloseHandle.restype = wt.BOOL
 
 
+else:
+    _u = _k = None
 class Obstructed(Exception):
     pass
 

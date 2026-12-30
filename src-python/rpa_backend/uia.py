@@ -17,13 +17,18 @@ import time
 import traceback
 from typing import Any, Optional
 
-import uiautomation as auto
+import sys
+if sys.platform == 'win32':
+    import uiautomation as auto
+else:
+    auto = None
 
 from . import windows as win
 from .common import control_type_short, hotkey, mouse_click, press_vk, rect_center, rect_dict, type_text
 from .sysops import cursor_pos
 
-auto.SetGlobalSearchTimeout(1.5)
+if auto is not None:
+    auto.SetGlobalSearchTimeout(1.5)
 try:
     auto.SetGlobalSearchInterval(0.05)
 except Exception:

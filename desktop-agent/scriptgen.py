@@ -12,6 +12,10 @@ Nothing here imports Windows/UIA libraries: pure functions are unit-testable on 
 """
 from __future__ import annotations
 
+import sys
+if sys.platform == 'darwin':
+    import macos_platform
+
 import ast
 import hashlib
 import json
@@ -750,7 +754,7 @@ def compile_recording(recording: dict[str, Any], outdir: str | Path, *,
     }
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
-    if outdir.absolute() != outdir.resolve(strict=True):
+    if (macos_platform.is_redirected_path(outdir, strict=True) if sys.platform == 'darwin' else outdir.absolute() != outdir.resolve(strict=True)):
         raise CompileError("脚本目录不能使用重定向。")
     paths = {}
     for key, (name, data) in files.items():

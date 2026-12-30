@@ -16,6 +16,7 @@ lock because pywebview calls JS-API methods on worker threads.
 from __future__ import annotations
 
 import ctypes
+import sys
 import math
 import threading
 import wave
@@ -24,14 +25,18 @@ from pathlib import Path
 
 from audio_resample import MAX_WAV_SECONDS, resample_pcm16_16k
 
-_winmm = ctypes.WinDLL("winmm", use_last_error=True)
-
-_MCI_SEND = _winmm.mciSendStringW
-_MCI_SEND.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.UINT, wintypes.HWND]
-_MCI_SEND.restype = wintypes.UINT
-_MCI_ERR = _winmm.mciGetErrorStringW
-_MCI_ERR.argtypes = [wintypes.UINT, wintypes.LPWSTR, wintypes.UINT]
-_MCI_ERR.restype = wintypes.BOOL
+if sys.platform == "win32":
+    _winmm = ctypes.WinDLL("winmm", use_last_error=True)
+    _MCI_SEND = _winmm.mciSendStringW
+    _MCI_SEND.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.UINT, wintypes.HWND]
+    _MCI_SEND.restype = wintypes.UINT
+    _MCI_ERR = _winmm.mciGetErrorStringW
+    _MCI_ERR.argtypes = [wintypes.UINT, wintypes.LPWSTR, wintypes.UINT]
+    _MCI_ERR.restype = wintypes.BOOL
+else:
+    _winmm = None
+    _MCI_SEND = None
+    _MCI_ERR = None
 
 
 class VoiceRecordError(RuntimeError):

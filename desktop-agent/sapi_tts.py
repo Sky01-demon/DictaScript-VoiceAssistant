@@ -8,6 +8,7 @@ a speech job is outstanding to prevent the assistant from hearing itself.
 from __future__ import annotations
 
 import queue
+import sys
 import threading
 import time
 from typing import Callable
@@ -35,6 +36,9 @@ def _play(voice, text: str, cancelled: threading.Event) -> bool:
     """SAPI belongs to this worker. Do not pass its COM proxy to the caller."""
     if cancelled.is_set():
         return False
+    if voice == "macos-say":
+        import macos_platform
+        return macos_platform.speak_macos(text, cancelled)
     completed = False
     try:
         voice.Speak(text, _ASYNC | _NOT_XML)
@@ -69,6 +73,9 @@ def _run_next(voice) -> None:
 
 
 def _thread_main() -> None:
+    if sys.platform == "darwin":
+        while True:
+            _run_next("macos-say")
     voice = None
     try:
         import pythoncom  # type: ignore

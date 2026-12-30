@@ -1,0 +1,12 @@
+# DictaScript Voice Assistant — macOS (CPython 3.12 arm64/x86_64) dependencies
+# Excludes Windows-only packages (pywin32, uiautomation, comtypes, pythonnet, clr-loader).
+numpy>=2.0
+sherpa-onnx>=1.10
+sounddevice>=0.5
+webrtcvad-wheels>=2.0
+Pillow>=11.0
+pywebview>=6.0
+bottle>=0.13
+pyobjc-framework-Quartz>=10.0
+pyinstaller>=6.10
+pytest>=8.0

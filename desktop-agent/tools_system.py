@@ -6,6 +6,7 @@ from ctypes import wintypes as wt
 import hashlib
 import math
 import os
+import sys
 import time
 from typing import Any, Callable
 
@@ -16,11 +17,14 @@ import host_window
 from local_ocr import ocr_words
 from tool_registry import ToolError, ToolSpec
 
-_u32 = ct.WinDLL("user32", use_last_error=True)
-_k32 = ct.WinDLL("kernel32", use_last_error=True)
-_s32 = ct.WinDLL("shell32", use_last_error=True)
+if sys.platform == "win32":
+    _u32 = ct.WinDLL("user32", use_last_error=True)
+    _k32 = ct.WinDLL("kernel32", use_last_error=True)
+    _s32 = ct.WinDLL("shell32", use_last_error=True)
 
 
+else:
+    _u32 = _k32 = _s32 = None
 class _RECT(ct.Structure):
     _fields_ = [("left", wt.LONG), ("top", wt.LONG), ("right", wt.LONG), ("bottom", wt.LONG)]
 
@@ -39,71 +43,74 @@ class _SHELLEXECUTEINFOW(ct.Structure):
     ]
 
 
-EnumWindowsProc = ct.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
-MonitorEnumProc = ct.WINFUNCTYPE(wt.BOOL, wt.HMONITOR, wt.HDC, ct.POINTER(_RECT), wt.LPARAM)
+if sys.platform == "win32":
+    EnumWindowsProc = ct.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    MonitorEnumProc = ct.WINFUNCTYPE(wt.BOOL, wt.HMONITOR, wt.HDC, ct.POINTER(_RECT), wt.LPARAM)
 
-_u32.EnumWindows.argtypes = [EnumWindowsProc, wt.LPARAM]
-_u32.EnumWindows.restype = wt.BOOL
-_u32.IsWindow.argtypes = [wt.HWND]
-_u32.IsWindow.restype = wt.BOOL
-_u32.IsWindowVisible.argtypes = [wt.HWND]
-_u32.IsWindowVisible.restype = wt.BOOL
-_u32.IsIconic.argtypes = [wt.HWND]
-_u32.IsIconic.restype = wt.BOOL
-_u32.GetWindowThreadProcessId.argtypes = [wt.HWND, ct.POINTER(wt.DWORD)]
-_u32.GetWindowThreadProcessId.restype = wt.DWORD
-_u32.GetWindowTextLengthW.argtypes = [wt.HWND]
-_u32.GetWindowTextLengthW.restype = ct.c_int
-_u32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ct.c_int]
-_u32.GetWindowTextW.restype = ct.c_int
-_u32.GetWindowRect.argtypes = [wt.HWND, ct.POINTER(_RECT)]
-_u32.GetWindowRect.restype = wt.BOOL
-_u32.GetForegroundWindow.argtypes = []
-_u32.GetForegroundWindow.restype = wt.HWND
-_u32.ShowWindow.argtypes = [wt.HWND, ct.c_int]
-_u32.ShowWindow.restype = wt.BOOL
-_u32.SetForegroundWindow.argtypes = [wt.HWND]
-_u32.SetForegroundWindow.restype = wt.BOOL
-_u32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ct.c_int, ct.c_int, ct.c_int, ct.c_int, wt.UINT]
-_u32.SetWindowPos.restype = wt.BOOL
-_u32.OpenClipboard.argtypes = [wt.HWND]
-_u32.OpenClipboard.restype = wt.BOOL
-_u32.CloseClipboard.argtypes = []
-_u32.CloseClipboard.restype = wt.BOOL
-_u32.EmptyClipboard.argtypes = []
-_u32.EmptyClipboard.restype = wt.BOOL
-_u32.IsClipboardFormatAvailable.argtypes = [wt.UINT]
-_u32.IsClipboardFormatAvailable.restype = wt.BOOL
-_u32.GetClipboardData.argtypes = [wt.UINT]
-_u32.GetClipboardData.restype = wt.HANDLE
-_u32.SetClipboardData.argtypes = [wt.UINT, wt.HANDLE]
-_u32.SetClipboardData.restype = wt.HANDLE
-_u32.EnumDisplayMonitors.argtypes = [wt.HDC, ct.c_void_p, MonitorEnumProc, wt.LPARAM]
-_u32.EnumDisplayMonitors.restype = wt.BOOL
-_u32.GetMonitorInfoW.argtypes = [wt.HMONITOR, ct.c_void_p]
-_u32.GetMonitorInfoW.restype = wt.BOOL
+    _u32.EnumWindows.argtypes = [EnumWindowsProc, wt.LPARAM]
+    _u32.EnumWindows.restype = wt.BOOL
+    _u32.IsWindow.argtypes = [wt.HWND]
+    _u32.IsWindow.restype = wt.BOOL
+    _u32.IsWindowVisible.argtypes = [wt.HWND]
+    _u32.IsWindowVisible.restype = wt.BOOL
+    _u32.IsIconic.argtypes = [wt.HWND]
+    _u32.IsIconic.restype = wt.BOOL
+    _u32.GetWindowThreadProcessId.argtypes = [wt.HWND, ct.POINTER(wt.DWORD)]
+    _u32.GetWindowThreadProcessId.restype = wt.DWORD
+    _u32.GetWindowTextLengthW.argtypes = [wt.HWND]
+    _u32.GetWindowTextLengthW.restype = ct.c_int
+    _u32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ct.c_int]
+    _u32.GetWindowTextW.restype = ct.c_int
+    _u32.GetWindowRect.argtypes = [wt.HWND, ct.POINTER(_RECT)]
+    _u32.GetWindowRect.restype = wt.BOOL
+    _u32.GetForegroundWindow.argtypes = []
+    _u32.GetForegroundWindow.restype = wt.HWND
+    _u32.ShowWindow.argtypes = [wt.HWND, ct.c_int]
+    _u32.ShowWindow.restype = wt.BOOL
+    _u32.SetForegroundWindow.argtypes = [wt.HWND]
+    _u32.SetForegroundWindow.restype = wt.BOOL
+    _u32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ct.c_int, ct.c_int, ct.c_int, ct.c_int, wt.UINT]
+    _u32.SetWindowPos.restype = wt.BOOL
+    _u32.OpenClipboard.argtypes = [wt.HWND]
+    _u32.OpenClipboard.restype = wt.BOOL
+    _u32.CloseClipboard.argtypes = []
+    _u32.CloseClipboard.restype = wt.BOOL
+    _u32.EmptyClipboard.argtypes = []
+    _u32.EmptyClipboard.restype = wt.BOOL
+    _u32.IsClipboardFormatAvailable.argtypes = [wt.UINT]
+    _u32.IsClipboardFormatAvailable.restype = wt.BOOL
+    _u32.GetClipboardData.argtypes = [wt.UINT]
+    _u32.GetClipboardData.restype = wt.HANDLE
+    _u32.SetClipboardData.argtypes = [wt.UINT, wt.HANDLE]
+    _u32.SetClipboardData.restype = wt.HANDLE
+    _u32.EnumDisplayMonitors.argtypes = [wt.HDC, ct.c_void_p, MonitorEnumProc, wt.LPARAM]
+    _u32.EnumDisplayMonitors.restype = wt.BOOL
+    _u32.GetMonitorInfoW.argtypes = [wt.HMONITOR, ct.c_void_p]
+    _u32.GetMonitorInfoW.restype = wt.BOOL
 
-_k32.GlobalAlloc.argtypes = [wt.UINT, ct.c_size_t]
-_k32.GlobalAlloc.restype = wt.HANDLE
-_k32.GlobalLock.argtypes = [wt.HANDLE]
-_k32.GlobalLock.restype = ct.c_void_p
-_k32.GlobalUnlock.argtypes = [wt.HANDLE]
-_k32.GlobalUnlock.restype = wt.BOOL
-_k32.GlobalFree.argtypes = [wt.HANDLE]
-_k32.GlobalFree.restype = wt.HANDLE
-_k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
-_k32.OpenProcess.restype = wt.HANDLE
-_k32.CloseHandle.argtypes = [wt.HANDLE]
-_k32.CloseHandle.restype = wt.BOOL
-_k32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ct.POINTER(wt.DWORD)]
-_k32.QueryFullProcessImageNameW.restype = wt.BOOL
-_k32.GetProcessId.argtypes = [wt.HANDLE]
-_k32.GetProcessId.restype = wt.DWORD
-_k32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
-_k32.WaitForSingleObject.restype = wt.DWORD
-_s32.ShellExecuteExW.argtypes = [ct.POINTER(_SHELLEXECUTEINFOW)]
-_s32.ShellExecuteExW.restype = wt.BOOL
+    _k32.GlobalAlloc.argtypes = [wt.UINT, ct.c_size_t]
+    _k32.GlobalAlloc.restype = wt.HANDLE
+    _k32.GlobalLock.argtypes = [wt.HANDLE]
+    _k32.GlobalLock.restype = ct.c_void_p
+    _k32.GlobalUnlock.argtypes = [wt.HANDLE]
+    _k32.GlobalUnlock.restype = wt.BOOL
+    _k32.GlobalFree.argtypes = [wt.HANDLE]
+    _k32.GlobalFree.restype = wt.HANDLE
+    _k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    _k32.OpenProcess.restype = wt.HANDLE
+    _k32.CloseHandle.argtypes = [wt.HANDLE]
+    _k32.CloseHandle.restype = wt.BOOL
+    _k32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ct.POINTER(wt.DWORD)]
+    _k32.QueryFullProcessImageNameW.restype = wt.BOOL
+    _k32.GetProcessId.argtypes = [wt.HANDLE]
+    _k32.GetProcessId.restype = wt.DWORD
+    _k32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+    _k32.WaitForSingleObject.restype = wt.DWORD
+    _s32.ShellExecuteExW.argtypes = [ct.POINTER(_SHELLEXECUTEINFOW)]
+    _s32.ShellExecuteExW.restype = wt.BOOL
 
+else:
+    EnumWindowsProc = MonitorEnumProc = None
 CF_UNICODETEXT = 13
 SW_RESTORE = 9
 SWP_NOZORDER = 0x0004
@@ -188,6 +195,9 @@ def _window_info(hwnd: int) -> dict[str, Any] | None:
 
 
 def _top_windows() -> list[dict[str, Any]]:
+    if sys.platform == 'darwin':
+        import macos_platform
+        return [{**w, 'visible': True, 'minimized': False, 'foreground': False} for w in macos_platform.list_windows()]
     hwnds: list[int] = []
     cb = EnumWindowsProc(lambda h, _lp: (hwnds.append(int(h)), True)[1])
     _u32.EnumWindows(cb, 0)
@@ -209,6 +219,10 @@ def _external(w: dict[str, Any]) -> bool:
 # --------------------------------------------------------------------------- monitors
 
 def _monitors() -> list[dict[str, Any]]:
+    if sys.platform == 'darwin':
+        import macos_platform
+        w, h = macos_platform.screen_size()
+        return [{'index': 0, 'primary': True, 'left': 0, 'top': 0, 'right': w, 'bottom': h, 'width': w, 'height': h, 'work_left': 0, 'work_top': 0, 'work_right': w, 'work_bottom': h}]
     rows: list[dict[str, Any]] = []
 
     def _cb(hmon, _hdc, _rect_ptr, _lp):
@@ -262,6 +276,10 @@ def _open_clipboard() -> bool:
 
 
 def _read_clip_text() -> tuple[bool, str]:
+    if sys.platform == 'darwin':
+        import macos_platform
+        txt = macos_platform.clipboard_get()
+        return True, txt
     if not _open_clipboard():
         raise RuntimeError("无法打开剪贴板（持续忙）")
     try:
@@ -283,6 +301,11 @@ def _read_clip_text() -> tuple[bool, str]:
 
 
 def _write_clip_text(text: str) -> None:
+    if sys.platform == 'darwin':
+        import macos_platform
+        if not macos_platform.clipboard_set(text):
+            raise OSError('pbcopy failed')
+        return
     payload = str(text).encode("utf-16-le") + b"\x00\x00"
     if not _open_clipboard():
         raise RuntimeError("无法打开剪贴板（持续忙）")
@@ -888,6 +911,10 @@ def _app_open(args, ctx):
     target = str(args.get("target") or "").strip()
     if not target or len(target) > 2048:
         raise ToolError("E_OPEN_TARGET", "打开目标为空或过长。", safe_to_fallback=False)
+    if sys.platform == 'darwin':
+        import macos_platform
+        ok = macos_platform.open_target(target) if (os.path.exists(target) or '://' in target) else macos_platform.open_app(target)
+        return {'ok': ok, 'data': {'target': target, 'platform': 'darwin'}, 'verified': ok, 'side_effect_committed': ok, 'layer': 'native_api'}
     try:
         _check_target_safe(target)
     except ToolError as exc:
