@@ -106,7 +106,8 @@ _MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 
 
 def _request(url: str, data: bytes | None, headers: dict[str, str], timeout: float, *,
-             label: str, local: bool, allow_intranet: bool = False) -> tuple[int, bytes, str]:
+             label: str, local: bool, allow_intranet: bool = False,
+             query: dict[str, str] | None = None) -> tuple[int, bytes, str]:
     """GET catalogue or POST inference. Never echo server text, URLs or exception details."""
     if not local:
         parts = urllib.parse.urlsplit(secure_cloud_url(url))
@@ -116,11 +117,16 @@ def _request(url: str, data: bytes | None, headers: dict[str, str], timeout: flo
     if local:
         guard = ensure_intranet_endpoint if allow_intranet else ensure_local_endpoint
         guard(url, label=label)
+    request_url = url
+    if query:
+        if not all(isinstance(k, str) and isinstance(v, str) for k, v in query.items()):
+            raise ValueError("query must map strings to strings")
+        request_url = url + "?" + urllib.parse.urlencode(query)
     try:
-        req = urllib.request.Request(url, data=data, headers=headers, method="GET" if data is None else "POST")
+        req = urllib.request.Request(request_url, data=data, headers=headers, method="GET" if data is None else "POST")
         opener = _opener(allow_intranet) if local else urllib.request.build_opener(_NoRedirect())
         with opener.open(req, timeout=max(1.0, float(timeout))) as resp:
-            if resp.geturl() != url:
+            if resp.geturl() != request_url:
                 raise LocalOnlyViolation("服务返回了不同的地址，已拒绝重定向。")
             if not 200 <= resp.status < 300:
                 raise ModelUnavailable(f"{label} HTTP {resp.status}")

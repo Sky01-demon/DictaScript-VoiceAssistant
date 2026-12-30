@@ -45,6 +45,34 @@ class VoiceModelFilterTests(unittest.TestCase):
         self.assertEqual(result["current"], "whisper-1")
         self.assertEqual(legacy_names, ["whisper-1"])
 
+    def test_magpie_transcription_kind_catalogue_is_used(self):
+        cfg = self._cfg(base="http://127.0.0.1:3425/v1", model="qwen-token-plan/qwen-audio-3.0-asr-flash")
+        cfg["voice"]["cloud"]["api_key"] = "magpie-fixture"
+        calls = []
+        def fake_catalogue(_cfg, url, _key, _timeout, *, local=False, query=None):
+            calls.append((url, query))
+            if query == {"kind": "transcription"}:
+                return ["qwen-token-plan/qwen-audio-3.0-asr-flash", "opencode-zen/whisper-large-v3",
+                        "deepseek/deepseek-transcribe"]
+            return ["qwen-plus", "deepseek/deepseek-flash"]
+        with patch.object(model_settings, "_catalogue", side_effect=fake_catalogue):
+            result = model_settings.voice_model_catalogue(cfg)
+        self.assertEqual(calls, [("http://127.0.0.1:3425/v1/models", {"kind": "transcription"})])
+        self.assertEqual(result["models"], ["qwen-token-plan/qwen-audio-3.0-asr-flash",
+                                            "opencode-zen/whisper-large-v3", "deepseek/deepseek-transcribe"])
+        self.assertEqual(result["current"], "qwen-token-plan/qwen-audio-3.0-asr-flash")
+        self.assertEqual(result["source"], "service")
+
+    def test_kind_query_rejection_falls_back_to_plain_catalogue(self):
+        cfg = self._cfg()
+        def fake_catalogue(_cfg, url, _key, _timeout, *, local=False, query=None):
+            if query:
+                raise model_client.ModelUnavailable("不支持该查询参数 HTTP 400")
+            return ["qwen-plus", "asr-fallback"]
+        with patch.object(model_settings, "_catalogue", side_effect=fake_catalogue):
+            result = model_settings.voice_model_catalogue(cfg)
+        self.assertEqual(result["models"], ["asr-fallback"])
+
     def test_text_only_gateway_is_honestly_empty_not_relabelled(self):
         cfg = self._cfg(model="qwen-plus")
         with patch.object(model_settings, "_catalogue", return_value=["qwen-plus", "qwen-turbo", "gpt-4o"]):

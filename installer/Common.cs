@@ -11,7 +11,7 @@ namespace DictaScriptInstaller
     internal static class Common
     {
         public const string AppName = "DictaScript 语音助手";
-        public const string Version = "1.0.1";
+        public const string Version = "1.0.2";
         public const string ShortcutName = "DictaScript 语音助手.lnk";
         public const string PayloadResource = "DictaScript.Payload.zip";
         public const string UninstallerResource = "DictaScript.Uninstaller.exe";

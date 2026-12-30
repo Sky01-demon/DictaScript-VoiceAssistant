@@ -193,7 +193,7 @@ class ProfileTests(unittest.TestCase):
         self.asr.update(base_url="https://asr.invalid/v1", api_key="asr-fixture-key")
         self.fetch({"data": [{"id": "asr-model"}]})
         self.assertEqual(settings.list_voice_models(self.cfg), ["asr-model"])
-        self.assertEqual(self.req.full_url, "https://asr.invalid/v1/models")
+        self.assertEqual(self.req.full_url, "https://asr.invalid/v1/models?kind=transcription")
         self.assertEqual(self.req.get_header("Authorization"), "Bearer asr-fixture-key")
 
     @unittest.skipUnless(os.name == "nt", "Windows current-user DPAPI")

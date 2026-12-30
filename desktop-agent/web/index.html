@@ -1985,7 +1985,7 @@
       <div class="net-row" id="voiceRouteRow">
         <button class="btn primary" id="voiceRouteSenseVoice" type="button">本机高精度 AI（SenseVoice，推荐）</button>
         <button class="btn ghost" id="voiceRouteSapi" type="button">SAPI 兼容（精度较低）</button>
-        <button class="btn ghost" id="voiceRouteCloud" type="button">云端 DashScope / 兼容网关</button>
+        <button class="btn ghost" id="voiceRouteCloud" type="button">云端 / 兼容网关（含本机 Magpie）</button>
         <button class="btn ghost" id="voiceRouteLocal" type="button">本地 OpenAI 兼容</button>
         <span class="net-note" id="voiceRouteNote"></span>
       </div>
@@ -2853,8 +2853,8 @@
       : (vr === 'sapi'
         ? 'Windows SAPI 兼容兜底 · 精度较低 · 不联网 / 免 Key / 免配额'
       : (vr === 'cloud'
-        ? '录音会上传本次 WAV（DashScope 原生或兼容网关 /audio/transcriptions）'
-        : '仅 loopback / 内网 OpenAI 兼容 /audio/transcriptions（需自备服务）'));
+        ? '录音会发送到该服务（DashScope 原生或兼容网关，包括本机 Magpie 的 /audio/transcriptions）'
+        : '本地 OpenAI 兼容使用独立地址/模型（默认 http://127.0.0.1:8000）；本机 Magpie 请选上一项“云端 / 兼容网关”'));
     const scOn = !!S.voice_smart_correction;
     $('voiceSmartCorrection').textContent = '云端智能纠错：' + (scOn ? '开' : '关');
     $('voiceSmartCorrection').className = 'btn ' + (scOn ? 'primary' : 'ghost');
@@ -4376,7 +4376,15 @@
         cloudFields.forEach((id, i) => { if ($(id).value === snapshot[i]) edited.delete(id); });
         if (r.state) { ++viewEpoch; applyState(r.state); }
         if ($('voiceCloudApiKey').value.trim() === cfg.api_key) $('voiceCloudApiKey').value = '';
-        if (settingsPage === 'voicePrefs') setSettingsMsg(voiceTargetEdited() ? '已保存提交的设置，后续变更尚未保存。' : '已保存云端语音识别设置。', 'ok');
+        if (settingsPage === 'voicePrefs') {
+          if (voiceTargetEdited()) {
+            setSettingsMsg('已保存提交的设置，后续变更尚未保存。', 'ok');
+          } else if (S && S.voice_route !== 'cloud') {
+            setSettingsMsg('已保存兼容网关语音设置。当前语音路线不是“云端 / 兼容网关”，请点击上方对应按钮切换后生效。', 'info');
+          } else {
+            setSettingsMsg('已保存云端语音识别设置。', 'ok');
+          }
+        }
       } else {
         const message = String(r?.error || '云端语音设置保存失败。');
         setSettingsMsg(cfg.api_key ? message.replaceAll(cfg.api_key, '•••') : message, 'error');

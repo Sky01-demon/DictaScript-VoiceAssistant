@@ -78,12 +78,13 @@ def prepare(cfg: dict, data: dict) -> dict:
     return result
 
 
-def _catalogue(cfg: dict, url: str, key: str, timeout: float, *, local: bool, ollama: bool = False) -> list[str]:
+def _catalogue(cfg: dict, url: str, key: str, timeout: float, *, local: bool, ollama: bool = False,
+               query: dict[str, str] | None = None) -> list[str]:
     headers = {"Accept": "application/json"}
     if key:
         headers["Authorization"] = "Bearer " + config.validate_key(key)
     _, body, _ = client._request(url, None, headers, timeout, label="模型列表", local=local,
-                                  allow_intranet=config.network_mode(cfg) == "intranet")
+                                  allow_intranet=config.network_mode(cfg) == "intranet", query=query)
     try:
         payload = json.loads(body)
         rows = payload["models" if ollama else "data"]
@@ -174,8 +175,20 @@ def voice_model_catalogue(cfg: dict) -> dict:
         return {"models": models, "source": "recommended",
                 "current": saved if saved in models else models[0], "notice": notice}
     url = client._openai_root(base) + "/models"
-    service_names = _catalogue(cfg, url, key, timeout, local=False)
-    models = filter_voice_models(service_names)
+    # OpenAI-style /models usually lists chat models only. Magpie (a local
+    # OpenAI-compatible gateway) exposes non-chat catalogues through the
+    # kind parameter; ask for transcription models explicitly. Gateways that
+    # ignore the query return their normal list (filtered below), and ones
+    # that reject it fall back to the plain catalogue.
+    models: list[str] = []
+    try:
+        kind_names = _catalogue(cfg, url, key, timeout, local=False, query={"kind": "transcription"})
+        models = filter_voice_models(kind_names)
+    except (client.ModelUnavailable, client.ModelResponseError):
+        models = []
+    if not models:
+        service_names = _catalogue(cfg, url, key, timeout, local=False)
+        models = filter_voice_models(service_names)
     if not models:
         return {"models": [], "source": "service", "current": "",
                 "notice": "该服务的通用模型列表中没有语音识别（ASR/转写）模型；不会把文本模型当作语音模型。请手动填写 ASR 模型 ID，或改用本机 SenseVoice。"}
