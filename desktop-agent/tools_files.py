@@ -456,6 +456,7 @@ def _fn_organize(args, ctx):
 
         error_info = None
         error_code = "E_PARTIAL_MOVE"
+        move_attempted = False
         for item in checked:
             src, dst, size = item["src"], item["dst"], item["size"]
             try:
@@ -469,6 +470,7 @@ def _fn_organize(args, ctx):
                         skipped += 1
                         continue
                     final_dst = _unique_rename(final_dst)
+                move_attempted = True
                 os.makedirs(os.path.dirname(final_dst), exist_ok=True)
                 try:
                     os.replace(src, final_dst)
@@ -497,7 +499,7 @@ def _fn_organize(args, ctx):
         if error_info is not None:
             env = _err(error_code, f"部分移动失败（已移动 {len(moved)} 项，未自动重试）：{error_info}",
                        committed=bool(moved), fallback=False, data=data)
-            env["side_effect_committed"] = True
+            env["side_effect_committed"] = bool(moved or move_attempted)
             env["safe_to_fallback"] = False
             return env
         return _ok(data, committed=bool(moved))

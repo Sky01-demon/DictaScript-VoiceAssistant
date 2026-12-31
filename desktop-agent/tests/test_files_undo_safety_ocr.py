@@ -102,6 +102,9 @@ class FilesUndoSafetyOCRTests(unittest.TestCase):
                 "moves": [{"src": str(a), "dst": str(self.dir / "sub" / "a.txt")}],
             }, ctx)
         self.assertFalse(r["ok"])
+        self.assertEqual(r.get("error_code"), "E_CANCELLED", r)
+        self.assertIs(r.get("side_effect_committed"), False, r)
+        self.assertIs(r.get("safe_to_fallback"), False, r)
         self.assertTrue(a.is_file() and a.read_bytes() == b"AAA")
         self.assertEqual(r.get("data", {}).get("moved_count"), 0)
         undo_dir = self.dir / tools_files._UNDO_DIRNAME
