@@ -299,7 +299,7 @@ def apply_asr_postprocess(text: str, voice_cfg: dict[str, Any] | None = None) ->
         pat = _hotword_re(term)
         if pat is None:
             continue
-        s, n = pat.subn(term, s)
+        s, n = pat.subn(lambda m: term, s)
         hot_hits += n
     # Replace only in the original transcript, never recursively in a prior
     # replacement. Cascading user corrections could otherwise change the
