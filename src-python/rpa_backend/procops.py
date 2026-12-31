@@ -13,7 +13,7 @@ from pathlib import Path
 _MAC_APPS = {
     '/System/Applications/Calculator.app',
     '/System/Applications/TextEdit.app',
-    '/System/Applications/Utilities/Terminal.app',
+    # Terminal 不在默认白名单：它是可执行任意命令的 shell 宿主
     '/System/Library/CoreServices/Finder.app',
     '/System/Applications/Preview.app',
 }

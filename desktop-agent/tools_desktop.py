@@ -498,6 +498,9 @@ def _uia_invoke(args: dict[str, Any], ctx) -> dict[str, Any]:
             return _fail("E_NOT_FOUND", "目标窗口中未找到匹配且可用的 macOS AX 控件（未执行任何点击）。", "ax", committed=False, fallback=True)
         if st == "ambiguous":
             return _fail("E_AMBIGUOUS", f"匹配到 {res.get('count')} 个同名控件，拒绝盲点第一个。", "ax", committed=False, fallback=False)
+        if st == "not_frontmost":
+            return _fail("E_NOT_FRONT", "目标窗口不在前台，未执行盲点击（会点到别的窗口）。", "ax",
+                         committed=False, fallback=False)
         if st != "done":
             return _fail("E_NO_PATTERN", "目标控件不支持 AXPress/点击操作，未执行动作。", "ax", committed=False, fallback=True)
         # output_schema 只允许 hwnd/method/target_name/effect_verified

@@ -569,24 +569,35 @@ else:
         return wins[0] if wins else None
 
     def activate(hwnd: int, timeout_ms: int = 800) -> dict:
+        """把窗口所在应用带到前台，并核实前台窗口真的变成了它。"""
         if not _IS_MACOS:
             raise WindowError("unsupported_platform", _unsupported("窗口激活"))
-        pid = int(hwnd) // 1000 if int(hwnd) >= 1000 else int(hwnd)
+        info = get_window_info(hwnd)
+        pid = int(info.get("pid") or 0)
+        if pid <= 0:
+            raise WindowError("activate_failed", f"无法确定窗口 {hwnd} 的进程")
         try:
             from AppKit import NSRunningApplication, NSApplicationActivateIgnoringOtherApps  # type: ignore
             app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
-            if app is not None and app.activateWithOptions_(NSApplicationActivateIgnoringOtherApps):
-                info = get_window_info(hwnd)
-                info["activated"] = True
-                return info
+            if app is not None:
+                app.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
         except Exception:
             pass
-        try:
-            info = get_window_info(hwnd)
-            info["activated"] = True
-            return info
-        except Exception as exc:  # noqa: BLE001
-            raise WindowError("activate_failed", str(exc))
+        # 核实前台窗口确实是我们要求的那个（不是"调用了激活 API"就算成功）。
+        deadline = time.time() + max(0.1, int(timeout_ms) / 1000.0)
+        activated = False
+        while time.time() < deadline:
+            try:
+                from . import macos_ax
+                fg = macos_ax.foreground_window_macos()
+                if fg and int(fg.get("hwnd") or 0) == int(hwnd):
+                    activated = True
+                    break
+            except Exception:
+                pass
+            time.sleep(0.05)
+        info["activated"] = activated
+        return info
 
     def minimize(hwnd: int) -> dict:
         if not _IS_MACOS:

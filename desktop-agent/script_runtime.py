@@ -10,6 +10,7 @@ import ctypes
 import os
 import re
 import subprocess
+import sys
 import time
 import unicodedata
 from pathlib import Path
@@ -424,10 +425,34 @@ class Player:
         self.identity = identity
         return app
 
+    def _mac_control(self, step, text, windows, uia, focus_id=None):
+        """macOS：走 uia 的公开 API（内部桥接 AXUIElement）。"""
+        deadline = time.monotonic() + 4.5
+        target = step.get("target") or {}
+        kind = step["action"]
+        require(not self.stop() and time.monotonic() < deadline, "已停止或控件验证超时。")
+        hwnd, pid, app = self.identity
+        desc = {"window": {"hwnd": hwnd, "pid": pid}, "path": target.get("path") or [], "strict": True}
+        if kind in ("type", "settext"):
+            require(app in EDITORS, "仅支持在已核实的编辑器输入。")
+            res = uia.set_value(desc, text, activate=False)
+            require(bool(res.get("ok")), "控件写入失败，已停止。")
+            require(bool(res.get("value_matched")), "写入后未能确认内容，不会重复写入。")
+            return None
+        method = "invoke" if kind == "press" else str(step.get("method") or "invoke")
+        res = uia.pattern_action(desc, method, activate=False)
+        require(bool(res.get("ok")), "控件拒绝操作，已停止。")
+        return None
+
     def _control(self, step, text, windows, uia, focus_id=None):
         deadline = time.monotonic() + 4.5
         target = step.get("target")
         kind = step["action"]
+        # 只在真正的 macOS 后端（无 Windows UIA 对象）时走 AX 分支；单测用 fake
+        # uia 模块验证 Windows 逻辑时仍走原路径。
+        _gate = getattr(uia, "_use_mac_ax", None)
+        if sys.platform == "darwin" and callable(_gate) and _gate() is True:
+            return self._mac_control(step, text, windows, uia, focus_id)
 
         def ready():
             require(not self.stop() and time.monotonic() < deadline, "已停止或控件验证超时。")

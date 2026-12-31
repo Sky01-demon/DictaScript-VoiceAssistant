@@ -526,14 +526,19 @@ def ax_invoke(
                 }
         except Exception:
             continue
-    # Fallback to CGEvent click at element center if rect is valid
+    # Fallback to CGEvent click at element center — only when the target window is
+    # already frontmost (a blind click would otherwise land on whatever is on top).
     l, t, r, b = chosen["rect"]
     if r > l and b > t:
+        fg = foreground_window_macos()
+        if not fg or int(fg.get("hwnd") or 0) != int(hwnd):
+            return {"status": "not_frontmost", "target_name": chosen["name"], "role": chosen["role"]}
         _cg_click((l + r) // 2, (t + b) // 2)
         return {
             "status": "done",
             "method": "quartz_click",
-            "state_ok": True,
+            # 盲点击没有回读核实：如实报告未核实状态。
+            "state_ok": False,
             "target_name": chosen["name"],
             "role": chosen["role"],
             "rect": chosen["rect"],

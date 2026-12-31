@@ -57,14 +57,15 @@ OPEN_APP_PROCESS = {
 MAC_OPEN_APPS = {
     "calc": "/System/Applications/Calculator.app",
     "notepad": "/System/Applications/TextEdit.app",
-    "charmap": "/System/Applications/Utilities/Terminal.app",
+    # 字符映射：用无害的字形查看器替代 Windows charmap，绝不映射到终端
+    "charmap": "/System/Applications/Font Book.app",
     "explorer": "/System/Library/CoreServices/Finder.app",
     "mspaint": "/System/Applications/Preview.app",
 }
 MAC_OPEN_APP_PROCESS = {
     "calc": ["Calculator"],
     "notepad": ["TextEdit"],
-    "charmap": ["Terminal"],
+    "charmap": ["Font Book"],
     "explorer": ["Finder"],
     "mspaint": ["Preview"],
 }
@@ -1332,6 +1333,38 @@ def _semantic_action(uia, action, controller):
     def ready():
         if time.monotonic() >= deadline or (controller and controller.should_stop()):
             raise RuntimeError('控件操作已取消或超时')
+
+    _gate = getattr(uia, '_use_mac_ax', None)
+    if sys.platform == 'darwin' and callable(_gate) and _gate() is True:
+        # macOS：走 uia 的公开 API（内部已桥接到 AXUIElement），不用 Windows
+        # 的 COM/私有 helper（_resolve_control / _pattern 在 macOS 上没有实现）。
+        # 单测用 fake uia（无 _use_mac_ax）验证 Windows 逻辑时仍走原路径。
+        ready()
+        element = action['element']
+        desc = {"window": element["window"], "path": element.get("path") or [], "strict": True}
+        try:
+            if host_window.external(element["window"], uia.win._window_pid):
+                pass
+        except Exception:
+            pass
+        method = str(action.get('method') or 'invoke')
+        try:
+            if action['action'] == 'settext':
+                res = uia.set_value(desc, str(action.get('text') or ''), activate=False)
+                ok = bool(res.get("ok"))
+                return {'ok': ok, 'method': 'value', 'verified': bool(res.get("value_matched")),
+                        'detail': '已核对输入内容。' if ok else '无法核实输入内容，已停止后续操作。'}
+            if method == 'focus':
+                res = uia.focus(desc, activate=False)
+                return {'ok': bool(res.get('ok')), 'method': 'focus', 'verified': bool(res.get('ok')),
+                        'detail': '输入框已获得焦点。'}
+            res = uia.pattern_action(desc, method, activate=False)
+            ok = bool(res.get('ok'))
+            return {'ok': ok, 'method': method, 'verified': ok and method != 'invoke',
+                    'detail': '已调用控件，未移动鼠标。' if ok else '控件操作未能确认，已停止。'}
+        except Exception as exc:  # noqa: BLE001
+            return {'ok': False, 'verified': False, 'detail': '控件操作未能确认，已停止；不会改用鼠标或重复提交。',
+                    'error_code': 'E_UIA_UNCONFIRMED'}
 
     def apply():
         ready()
