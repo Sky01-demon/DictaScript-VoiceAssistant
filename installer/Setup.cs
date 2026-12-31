@@ -8,9 +8,9 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("DictaScript VoiceAssistant")]
 [assembly: AssemblyCompany("DictaScript Contributors")]
 [assembly: AssemblyDescription("Per-user installer for DictaScript VoiceAssistant")]
-[assembly: AssemblyVersion("1.0.5.0")]
-[assembly: AssemblyFileVersion("1.0.5.0")]
-[assembly: AssemblyInformationalVersion("1.0.5")]
+[assembly: AssemblyVersion(DictaScriptInstaller.BuildVersion.AssemblyVersion)]
+[assembly: AssemblyFileVersion(DictaScriptInstaller.BuildVersion.AssemblyVersion)]
+[assembly: AssemblyInformationalVersion(DictaScriptInstaller.BuildVersion.Version)]
 
 namespace DictaScriptInstaller
 {
