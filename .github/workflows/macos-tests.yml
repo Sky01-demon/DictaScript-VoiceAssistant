@@ -2,12 +2,28 @@ name: macOS tests
 
 on:
   push:
-    branches: ["feat/macos-support", "main"]
+    branches: ["main"]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: utf-8
 
 jobs:
   macos:
-    runs-on: macos-14
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      PYTHONPATH: desktop-agent:src-python
+      DICTASCRIPT_KEYCHAIN_BACKEND: memory
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -16,23 +32,30 @@ jobs:
       - name: Install locked macOS dependencies
         run: python -m pip install --require-hashes -r requirements-macos.txt
       - name: Run macOS tests
-        env:
-          PYTHONPATH: desktop-agent:src-python
-          DICTASCRIPT_KEYCHAIN_BACKEND: memory
         run: python -m pytest desktop-agent/tests/test_macos_compat.py desktop-agent/tests/test_macos_tool_registry.py desktop-agent/tests/test_macos_review_c7994af.py -q
 
   windows-discovery:
     runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PYTHONPATH: desktop-agent;src-python
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install Windows runtime dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Prepare non-redirected test temp directory
+        shell: pwsh
+        run: New-Item -ItemType Directory -Force -Path "${{ github.workspace }}\.ci-temp" | Out-Null
       - name: Verify macOS test discovery & cross-platform tests on Windows
         env:
-          PYTHONPATH: desktop-agent;src-python
+          TEMP: ${{ github.workspace }}\.ci-temp
+          TMP: ${{ github.workspace }}\.ci-temp
         run: python -m unittest discover -s desktop-agent/tests -p "test_macos_*.py" -v
       - name: Run Windows exported replay & core regression tests
         env:
-          PYTHONPATH: desktop-agent;src-python
+          TEMP: ${{ github.workspace }}\.ci-temp
+          TMP: ${{ github.workspace }}\.ci-temp
         run: python -m unittest desktop-agent/tests/test_voice_r25_drag_ui.py desktop-agent/tests/test_voice_r26_usability.py -v

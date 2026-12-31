@@ -449,7 +449,8 @@ class UsabilityTests(unittest.TestCase):
         original = [canvas_target.norm_to_px(x, y, size) for x, y in [(act['x'], act['y']), *act['points']]]
         with mock.patch.object(canvas_target, '_canvas', return_value=(45, (310, 200, 1610, 870))), \
                 mock.patch.object(canvas_target, 'bar_rect', return_value=bar), \
-                mock.patch.object(canvas_target, 'root_at', return_value=45) as hit:
+                mock.patch.object(canvas_target, 'root_at', return_value=45) as hit, \
+                mock.patch('actions.screen_size', return_value=size):
             canvas_target.plan(act, size)
             moved = [canvas_target.norm_to_px(x, y, size) for x, y in [(act['x'], act['y']), *act['points']]]
             self.assertEqual(len({(x-u,y-v) for (x,y),(u,v) in zip(original,moved)}), 1)
