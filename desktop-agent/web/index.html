@@ -2121,6 +2121,10 @@
   let submitting = false, togglingMic = false, confirming = false;
   let displayedPlan = null, decidedReview = '', pendingAction = '';
   const noGlobalStop = () => nativeKeys?.stop === false;
+  // While reviewInserted is false the input holds the user's editable draft;
+  // draftBeforeReview tracks its latest value for "discard voice". After
+  // switching to recognized text, draftBeforeReview stays frozen as the
+  // latest draft so discarding restores it rather than review-text edits.
   let reviewGeneration = null, draftBeforeReview = '', reviewInserted = false;
   let pendingPrefs = false, lastGrantSig = '', uiErrorTimer = null;
   let grantPending = false, grantNext = null, lastSettingsSig = '';
@@ -4711,7 +4715,11 @@
     if (!t) return;
     const inp = compactMode ? $('compactInput') : $('cmdInput');
     if (!inp) return;
-    if (S.voice_review) reviewInserted = true;
+    if (S.voice_review && !reviewInserted) {
+      const draftInput = compactMode ? $('compactInput') : $('cmdInput');
+      draftBeforeReview = draftInput ? draftInput.value : draftBeforeReview;
+      reviewInserted = true;
+    }
     inp.value = t;
     inp.dispatchEvent(new Event('input'));
     inp.focus();
@@ -4864,6 +4872,10 @@
   });
   for (const id of ['cmdInput','compactInput']) $(id).addEventListener('input', () => {
     if (!S) return;
+    if (S.voice_review && !reviewInserted) {
+      const activeInput = compactMode ? $('compactInput') : $('cmdInput');
+      if ($(id) === activeInput) draftBeforeReview = activeInput.value;
+    }
     const disabled = !!(S.busy || S.voice_recording || S.voice_busy || submitting ||
         S.voice_queue_pending || S.voice_queue_draining || (S.voice_review && !reviewInserted) || !$(id).value.trim());
     $('sendBtn').disabled = $('compactSendBtn').disabled = disabled;
