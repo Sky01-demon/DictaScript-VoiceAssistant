@@ -709,18 +709,42 @@ class FlowManager:
                  confirm_cb=None, trigger: str = "manual", debug: bool = False,
                  step_mode: bool = False, breakpoints: list | None = None,
                  dry_run: bool = False, version: int | None = None) -> dict[str, Any]:
-        self._local_cancel.clear()
-        flow_doc = self.store.get(flow_id, version=version)
-        if flow_doc is None:
-            return {"ok": False, "verified": False, "error_code": "E_FLOW_NOT_FOUND", "say": "未找到该流程。", "error": "未找到该流程。"}
-        params_clean = normalize_array_param_inputs(flow_doc.get("inputs_schema") or {}, params or {})
-        ai_on = bool((self.cfg.get("flow_healing") or {}).get("ai_enabled"))
-        return self.engine.run(
-            flow_doc, params=params_clean, confirm_cb=confirm_cb or self.confirm_cb,
-            trigger=trigger, debug=debug or step_mode, step_mode=step_mode,
-            breakpoints=breakpoints, dry_run=dry_run, record_history=True,
-            ai_heal_enabled=ai_on,
-        )
+        with self._lock:
+            if self._closed:
+                return {"ok": False, "verified": False, "error_code": "E_CLOSED", "error": "助手正在退出，无法运行流程。", "say": "助手正在退出。"}
+            w = self._active_worker
+            if w is not None and w.is_alive():
+                return {"ok": False, "verified": False, "error_code": "E_FLOW_BUSY", "error": "上一个流程还在运行，请先等待完成或点击停止。", "say": "上一个流程还在运行，请先停止或等待完成。"}
+            self._local_cancel.clear()
+            ctrl = RunController(step_mode=bool(step_mode), breakpoints=breakpoints or [],
+                                 external_stop=self._combined_stop)
+            self._run_gen += 1
+            gen = self._run_gen
+            run_id = "run_" + uuid.uuid4().hex[:12]
+            cur_thread = threading.current_thread()
+            self._active_worker = cur_thread
+            self._active_ctrl = ctrl
+            self._active_run_id = run_id
+            self._active_flow_id = str(flow_id)
+        try:
+            flow_doc = self.store.get(flow_id, version=version)
+            if flow_doc is None:
+                return {"ok": False, "verified": False, "error_code": "E_FLOW_NOT_FOUND", "say": "未找到该流程。", "error": "未找到该流程。"}
+            params_clean = normalize_array_param_inputs(flow_doc.get("inputs_schema") or {}, params or {})
+            ai_on = bool((self.cfg.get("flow_healing") or {}).get("ai_enabled"))
+            return self.engine.run(
+                flow_doc, params=params_clean, controller=ctrl, confirm_cb=confirm_cb or self.confirm_cb,
+                trigger=trigger, run_id=run_id, debug=debug or step_mode, step_mode=step_mode,
+                breakpoints=breakpoints, dry_run=dry_run, record_history=True,
+                ai_heal_enabled=ai_on,
+            )
+        finally:
+            with self._lock:
+                if self._run_gen == gen:
+                    self._active_ctrl = None
+                    self._active_run_id = ""
+                    if self._active_worker is cur_thread:
+                        self._active_worker = None
 
     def start_run_async(self, flow_id: str, *, params: dict[str, Any] | None = None,
                         confirm_cb=None, trigger: str = "manual", debug: bool = False,
@@ -990,9 +1014,11 @@ class FlowManager:
             for n, _p, _pl, _i in flow_protocol.iter_nodes(cur):
                 if str(n.get("id")) == node_id and n.get("type") == "step":
                     found = True
+                    args = n.get("args") if isinstance(n.get("args"), dict) else {}
+                    n["args"] = args
                     n["locator"] = copy.deepcopy(new_locator)
                     if args_patch:
-                        allowed_args = n.get("args") if isinstance(n.get("args"), dict) else {}
+                        allowed_args = args
                         for k, v in args_patch.items():
                             if k in ("path", "selector", "target_name", "automation_id", "text", "url") or k in allowed_args:
                                 allowed_args[k] = copy.deepcopy(v)

@@ -136,6 +136,7 @@ class RunController:
                 return {"ok": False, "error": "运行已停止，不能继续。"}
             self._paused = False
             self._mode = "run"
+            self._cmd_seq += 1
             self._cond.notify_all()
             return {"ok": True, "mode": self._mode}
 
@@ -938,7 +939,9 @@ class FlowEngine:
         )
         outs = sub_res.get("outputs") if isinstance(sub_res.get("outputs"), dict) else {}
         rec = {"ok": sub_res.get("ok"), "verified": sub_res.get("verified"), "data": outs, "outputs": outs, "run_id": sub_res.get("run_id")}
-        rec.update(outs)
+        for k, v in outs.items():
+            if k not in rec:
+                rec[k] = v
         state.steps[str(node.get("id"))] = rec
         save_to = str(node.get("save_outputs_to") or "")
         if save_to:
@@ -1085,7 +1088,7 @@ class FlowEngine:
                     last_env = env
                     last_exec_args = exec_args
                     log_sink(self._step_log_entry(node, path, "failed", False, attempt, round((time.monotonic() - t_att) * 1000, 1), exec_args, {}, env["error_code"], env["error"]))
-                    return self._finalize_step_failure(node, state, env, oa, path, log_sink, t_node0)
+                    return self._finalize_step_failure(node, state, env, oa, path, log_sink, t_node0, critical=critical)
                 cb = confirm_cb or self.confirm
                 confirmed, creason = self._confirm_tool(state, gdec, tool, exec_args, spec, cb, ctrl)
                 if not confirmed:
@@ -1097,7 +1100,7 @@ class FlowEngine:
                     last_env = env
                     last_exec_args = exec_args
                     log_sink(self._step_log_entry(node, path, "failed", False, attempt, round((time.monotonic() - t_att) * 1000, 1), exec_args, {}, code_c, env["error"]))
-                    return self._finalize_step_failure(node, state, env, oa, path, log_sink, t_node0)
+                    return self._finalize_step_failure(node, state, env, oa, path, log_sink, t_node0, critical=critical)
 
                 if ctrl.cancelled() or time.monotonic() > attempt_deadline:
                     return {"action": "cancel" if ctrl.cancelled() else "abort", "ok": False,
@@ -1181,7 +1184,7 @@ class FlowEngine:
 
         # All attempts failed (or step exited loop unverified)
         self._record_step_output(state, nid, last_exec_args, last_env, False)
-        return self._finalize_step_failure(node, state, last_env, oa, path, log_sink, t_node0)
+        return self._finalize_step_failure(node, state, last_env, oa, path, log_sink, t_node0, critical=critical)
 
     def _filter_args_for_spec(self, args: dict[str, Any], spec) -> dict[str, Any]:
         props = spec.parameters.get("properties") or {}
@@ -1311,7 +1314,7 @@ class FlowEngine:
         # Re-check cancellation after backoff
         return not ctrl.cancelled()
 
-    def _finalize_step_failure(self, node, state, env, oa, path, log_sink, t0) -> dict[str, Any]:
+    def _finalize_step_failure(self, node, state, env, oa, path, log_sink, t0, *, critical: bool | None = None) -> dict[str, Any]:
         nid = str(node.get("id") or "")
         code = str(env.get("error_code") or "E_STEP_FAILED")
         err = str(env.get("error") or "步骤未通过环境验证")
@@ -1324,7 +1327,8 @@ class FlowEngine:
         if oa.get("action") == "branch" and oa.get("branch_node_id"):
             return {"action": "branch", "branch_node_id": oa["branch_node_id"], "ok": False, "error_code": code, "error": err}
         # Explicit continue allowed ONLY on non-critical nodes (and reported as partial unverified).
-        critical = bool(node.get("critical", True))
+        if critical is None:
+            critical = bool(node.get("critical", True))
         if oa.get("action") == "continue" and not critical and not env.get("side_effect_committed"):
             state.errors_failed_nodes.append({"node_id": nid, "name": node.get("name"), "error_code": code, "error": err[:160]})
             log_sink(self._ctrl_log(node, path, {"action": "branch", "error_code": code, "error": err}, t0, {"status": "continued_noncritical"}))
