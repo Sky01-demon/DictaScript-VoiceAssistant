@@ -5360,6 +5360,7 @@
   var flowUi = {
     flows: [], categories: [], selectedId: '', flow: null, stats: null, params: [],
     activeTab: 'run', reviewId: '', reviewFlowId: '', reviewParams: null,
+    previewSeq: 0, previewPending: false, previewStale: false,
     debugTimer: 0, debugSession: false, reopenAfterConfirm: false, reopenKeepDetail: false, activeRunId: '',
     runFromFlowCenter: false, reopenAfterRun: false,
     idleTicks: 0, healLoaded: false, listRev: 0, detailRev: 0, runDetailRev: 0, debugStateInFlight: false, journal: [],
@@ -5629,9 +5630,7 @@
     flowUi.selectedId = fid;
     if (!opts.keepTab) flowUi.activeTab = opts.tab || 'run';
     if (!sameFlow || !opts.silent) {
-      flowUi.reviewId = ''; flowUi.reviewParams = null; flowUi.reviewFlowId = '';
-      $('flowConfirmRunBtn').disabled = true;
-      $('flowPreviewBox').classList.add('hidden');
+      resetFlowPreviewUI();
       flowUi.editorNodeId = '';
       flowUi.deleteArmed = false;
       $('flowDeleteBtn').textContent = '删除此流程';
@@ -5662,7 +5661,7 @@
     flowUi.runDetailRev += 1;
     flowUi.selectedId = '';
     flowUi.flow = null;
-    flowUi.reviewId = '';
+    resetFlowPreviewUI();
     flowUi.debugSession = false;
     flowUi.runFromFlowCenter = false;
     flowUi.reopenAfterRun = false;
@@ -5692,6 +5691,7 @@
     const key = flowUi.selectedId + ':' + String(flowUi.flow?.version || 1);
     if (flowUi.paramFormKey === key && $('flowParamFields').childElementCount) return;
     flowUi.paramFormKey = key;
+    resetFlowPreviewUI();
     const box = $('flowParamFields');
     box.replaceChildren();
     if (!flowUi.params.length) {
@@ -5749,6 +5749,10 @@
       input.dataset.param = name;
       input.dataset.ptype = ptype;
       if (input.tagName === 'INPUT' && input.type !== 'checkbox') input.classList.add('model-select');
+      input.addEventListener('input', onFlowParamsChanged);
+      if (input.tagName === 'SELECT' || input.type === 'checkbox') {
+        input.addEventListener('change', onFlowParamsChanged);
+      }
       wrap.append(label, input);
       if (p.help && p.help !== p.label) wrap.append(fcEl('small', p.help, 'fc-muted'));
       box.append(wrap);
@@ -5793,6 +5797,40 @@
     return {values, error: ''};
   }
 
+  function resetFlowPreviewUI() {
+    flowUi.previewSeq += 1;
+    flowUi.previewPending = false;
+    flowUi.previewStale = false;
+    flowUi.reviewId = '';
+    flowUi.reviewParams = null;
+    flowUi.reviewFlowId = '';
+    $('flowConfirmRunBtn').disabled = true;
+    $('flowPreviewBox').classList.add('hidden');
+    $('flowPreviewSummary').textContent = '';
+    $('flowPreviewIssues').replaceChildren();
+    $('flowPreviewTree').replaceChildren();
+  }
+
+  function onFlowParamsChanged() {
+    if (!flowUi.selectedId) return;
+    const box = $('flowPreviewBox');
+    const hadPreview = !!(flowUi.reviewId || flowUi.previewPending || !box.classList.contains('hidden'));
+    if (!hadPreview) return;
+    flowUi.previewSeq += 1;
+    flowUi.previewPending = false;
+    flowUi.reviewId = '';
+    flowUi.reviewParams = null;
+    flowUi.reviewFlowId = '';
+    $('flowConfirmRunBtn').disabled = true;
+    if (flowUi.previewStale) return;
+    flowUi.previewStale = true;
+    box.classList.remove('hidden');
+    $('flowPreviewSummary').textContent = '参数已修改，请重新预览';
+    $('flowPreviewIssues').replaceChildren();
+    $('flowPreviewTree').replaceChildren();
+    fcMsg('参数已修改，请重新预览。');
+  }
+
   // ------------------------------ Preview, Run & Debug ------------------------------
   function renderCompactTreeInto(box, tree) {
     box.replaceChildren();
@@ -5814,10 +5852,16 @@
 
   async function doFlowPreview() {
     if (!flowUi.selectedId) return;
+    const flowId = flowUi.selectedId;
+    resetFlowPreviewUI();
+    const seq = flowUi.previewSeq;
     const c = collectFlowParams();
     if (c.error) { fcMsg(c.error, true); return; }
+    flowUi.previewPending = true;
     try {
-      const r = await fcCall('flow_preview', flowUi.selectedId, c.values);
+      const r = await fcCall('flow_preview', flowId, c.values);
+      if (seq !== flowUi.previewSeq || flowUi.selectedId !== flowId) return;
+      flowUi.previewPending = false;
       $('flowPreviewBox').classList.remove('hidden');
       const pv = r.preview || {};
       $('flowPreviewSummary').textContent = pv.title ? `流程「${pv.title}」v${pv.version} · ${pv.node_count || 0} 个节点 · ${r.runnable ? '可回放且参数通过校验' : '当前不能直接回放（详见下方原因）'}` : '预览未通过';
@@ -5829,7 +5873,7 @@
       renderCompactTreeInto($('flowPreviewTree'), pv.tree || []);
       if (r.ok && r.runnable && r.review_id) {
         flowUi.reviewId = r.review_id;
-        flowUi.reviewFlowId = flowUi.selectedId;
+        flowUi.reviewFlowId = flowId;
         flowUi.reviewParams = c.values;
         $('flowConfirmRunBtn').disabled = false;
         fcMsg('预览已生成（5 分钟内有效，一次性票据）。核对上方流程与参数无误后点击「确认运行一次」。');
@@ -5838,11 +5882,17 @@
         $('flowConfirmRunBtn').disabled = true;
         fcMsg(r.runnable === false ? '该流程当前不可回放（例如含不可回放的关键副作用步骤），绝不会跳过步骤强行运行。可点「预演检查」查看静态检查结果。' : '参数校验未通过，请按上方提示补充或修正参数后重新预览。', true);
       }
-    } catch (e) { fcErr(e); }
+    } catch (e) {
+      if (seq === flowUi.previewSeq && flowUi.selectedId === flowId) {
+        flowUi.previewPending = false;
+        $('flowConfirmRunBtn').disabled = true;
+        fcErr(e);
+      }
+    }
   }
 
   async function doFlowTicketRun() {
-    if (!flowUi.reviewId || !flowUi.selectedId) return;
+    if (!flowUi.reviewId || !flowUi.selectedId || flowUi.reviewFlowId !== flowUi.selectedId) return;
     const ticket = flowUi.reviewId;
     const vals = flowUi.reviewParams || {};
     flowUi.reviewId = '';

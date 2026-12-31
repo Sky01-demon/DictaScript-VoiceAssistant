@@ -281,7 +281,10 @@ await page.addInitScript(() => {
         version_bumped: ops.length > 0, parameters: inputParamsOf(doc), blocking_issues: [],
         say: ops.length ? '已保存为新版本 v' + e.doc.version : '已更新流程属性与口令设置（未改动程序步骤，版本号不变）。'};
     },
-    flow_preview(fid, params) {
+    async flow_preview(fid, params) {
+      const delays = window.__flowPreviewDelays || {};
+      const delay = Number(delays[String((params || {}).search_keyword ?? '')] || 0);
+      if (delay > 0) await new Promise(r => setTimeout(r, delay));
       const e = window.__flows[fid];
       if (!e) return {ok: false, error_code: 'E_FLOW_NOT_FOUND', error: '流程不存在'};
       const vals = Object.assign({}, params || {});
@@ -1000,6 +1003,74 @@ try {
 
     await el('settingsDone').click();
     await page.waitForFunction(() => !window.__agentTest.state().settingsOpen);
+  });
+
+  await test('editing params invalidates preview and requires re-preview (A -> B only)', async () => {
+    await openAlphaDetail();
+    await page.waitForSelector('#fp_search_keyword');
+    await el('fp_search_keyword').fill('参数A');
+    await el('flowPreviewBtn').click();
+    await page.waitForFunction(() => !document.getElementById('flowConfirmRunBtn').disabled, null, {timeout: 5000});
+    const pv1 = await calls('flow_preview');
+    assert.equal(pv1[pv1.length - 1][2].search_keyword, '参数A');
+    const runsBefore = (await calls('flow_run')).length;
+
+    await el('fp_search_keyword').fill('参数B');
+    assert.equal(await el('flowConfirmRunBtn').isDisabled(), true, '参数修改后旧预览票据必须立即失效');
+    assert.ok((await el('flowPreviewSummary').textContent()).includes('参数已修改，请重新预览'),
+      '旧预览区必须明确提示重新预览');
+    assert.equal((await calls('flow_run')).length, runsBefore, '仅改参数不得自动提交运行');
+
+    await el('flowPreviewBtn').click();
+    await page.waitForFunction(() => !document.getElementById('flowConfirmRunBtn').disabled, null, {timeout: 5000});
+    const pv2 = await calls('flow_preview');
+    assert.equal(pv2[pv2.length - 1][2].search_keyword, '参数B', '重新预览必须使用最新参数');
+    await el('flowConfirmRunBtn').click();
+    await page.waitForFunction((n) => window.calls.filter(c => c[0] === 'flow_run').length > n, runsBefore, {timeout: 5000});
+    const newRuns = (await calls('flow_run')).slice(runsBefore);
+    const tickets = newRuns.filter(c => typeof c[3] === 'string' && c[3].length >= 32);
+    assert.equal(tickets.length, 1, '改参后确认运行只能提交一次');
+    assert.equal(tickets[0][2].search_keyword, '参数B', '确认运行必须提交重新预览时的参数 B');
+    assert.ok(!newRuns.some(c => c[2]?.search_keyword === '参数A'), '不得用旧预览的参数 A 运行');
+    await page.waitForFunction(() => (document.getElementById('flowMsg')?.textContent || '').includes('流程已完成并核实'), null, {timeout: 8000});
+    await el('settingsDone').click();
+    await page.waitForFunction(() => !window.__agentTest.state().settingsOpen);
+  });
+
+  await test('slow stale preview response cannot overwrite newer preview ticket', async () => {
+    await openAlphaDetail();
+    await page.waitForSelector('#fp_search_keyword');
+    await page.evaluate(() => { window.__flowPreviewDelays = {'慢参数': 600, '快参数': 30}; });
+    try {
+      await el('fp_search_keyword').fill('慢参数');
+      const pvBefore = (await calls('flow_preview')).length;
+      await el('flowPreviewBtn').click();
+      await page.waitForFunction((n) => window.calls.filter(c => c[0] === 'flow_preview').length > n, pvBefore, {timeout: 3000});
+      await el('fp_search_keyword').fill('快参数');
+      assert.equal(await el('flowConfirmRunBtn').isDisabled(), true);
+      assert.ok((await el('flowPreviewSummary').textContent()).includes('参数已修改，请重新预览'));
+      await el('flowPreviewBtn').click();
+      await page.waitForFunction(() => !document.getElementById('flowConfirmRunBtn').disabled, null, {timeout: 5000});
+      const pvCalls = await calls('flow_preview');
+      assert.equal(pvCalls[pvCalls.length - 1][2].search_keyword, '快参数');
+      assert.ok((await el('flowPreviewSummary').textContent()).includes('阿尔法日报流程'), '确认区必须显示最新预览');
+      await page.waitForTimeout(800);
+      assert.equal(await el('flowConfirmRunBtn').isDisabled(), false, '迟到的旧预览响应不得覆盖新票据');
+      assert.ok((await el('flowPreviewSummary').textContent()).includes('阿尔法日报流程'), '迟到响应不得改写最新预览内容');
+      const runsBefore = (await calls('flow_run')).length;
+      await el('flowConfirmRunBtn').click();
+      await page.waitForFunction((n) => window.calls.filter(c => c[0] === 'flow_run').length > n, runsBefore, {timeout: 5000});
+      const newRuns = (await calls('flow_run')).slice(runsBefore);
+      const tickets = newRuns.filter(c => typeof c[3] === 'string' && c[3].length >= 32);
+      assert.equal(tickets.length, 1);
+      assert.equal(tickets[0][2].search_keyword, '快参数', '必须使用最新预览对应的参数运行');
+      assert.ok(!newRuns.some(c => c[2]?.search_keyword === '慢参数'));
+      await page.waitForFunction(() => (document.getElementById('flowMsg')?.textContent || '').includes('流程已完成并核实'), null, {timeout: 8000});
+    } finally {
+      await page.evaluate(() => { window.__flowPreviewDelays = null; });
+      await el('settingsDone').click().catch(() => {});
+      await page.waitForFunction(() => !window.__agentTest.state().settingsOpen).catch(() => {});
+    }
   });
 
   await test('narrow widths 320/360/421/510/632 have zero horizontal overflow across list, detail and all 5 tabs', async () => {
