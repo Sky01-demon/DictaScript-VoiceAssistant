@@ -388,6 +388,7 @@ class ToolRegistry:
         base["risk_level"] = spec.risk_level
         base["risk_categories"] = list(spec.risk_categories)
         base["layer"] = layer_hint or spec.layers[0]
+        handler_started = threading.Event()
         try:
             ctx.check()
             if not isinstance(args, dict):
@@ -430,6 +431,9 @@ class ToolRegistry:
             self.stats["executions"] += 1
             def run_handler():
                 try:
+                    if child_ctx.cancelled():
+                        raise ToolError("E_CANCELLED", "调用已超时或取消，未启动工具执行。", safe_to_fallback=True)
+                    handler_started.set()
                     return spec.fn(args, child_ctx)
                 finally:
                     if rkey is not None:
@@ -441,6 +445,7 @@ class ToolRegistry:
                 env = fut.result(timeout=budget)
             except FutureTimeout:
                 child_cancel.set()
+                fut.cancel()
                 self.stats["timeouts"] += 1
                 # Side-effecting calls that timed out are treated as unknown/possibly committed.
                 committed = spec.risk_level != "read" and not spec.idempotent
@@ -492,13 +497,13 @@ class ToolRegistry:
             return env
         except ToolError as exc:
             return {**base, "ok": False, "verified": False, "error_code": exc.code, "error": _scrub(exc.message, ctx.cfg),
-                    "side_effect_committed": not exc.safe_to_fallback and spec.risk_level != "read",
+                    "side_effect_committed": handler_started.is_set() and not exc.safe_to_fallback and spec.risk_level != "read",
                     "safe_to_fallback": exc.safe_to_fallback, "layer": exc.layer or layer_hint or spec.layers[0],
                     "detail": exc.detail, "elapsed_ms": round((time.monotonic() - t0) * 1000, 2)}
         except Exception as exc:  # Defensive: never crash loop with raw tool trace
             return {**base, "ok": False, "verified": False, "error_code": "E_TOOL_EXCEPTION",
                     "error": f"{spec.name} 执行异常（{type(exc).__name__}），未继续重试。",
-                    "side_effect_committed": spec.risk_level != "read",
+                    "side_effect_committed": handler_started.is_set() and spec.risk_level != "read",
                     "layer": layer_hint or spec.layers[0],
                     "elapsed_ms": round((time.monotonic() - t0) * 1000, 2)}
 
