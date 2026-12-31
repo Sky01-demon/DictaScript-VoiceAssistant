@@ -85,6 +85,17 @@ class BuildIntegrity(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'hardening was not enabled'):
             package_native.check_compilation(self.work, self.rust)
 
+    def test_macos_only_module_is_not_required_in_windows_engine(self):
+        self.assertIn('macos_office', self.all_modules)
+        self.all_modules.remove('macos_office')
+        self.write_report()
+        package_native.check_compilation(self.work, self.rust)
+        # Other uncompiled business modules must still fail the check.
+        self.all_modules.append('router')
+        self.write_report(uncompiled='router')
+        with self.assertRaisesRegex(RuntimeError, 'missing from compiled code'):
+            package_native.check_compilation(self.work, self.rust)
+
     def test_release_destination_is_bounded(self):
         self.assertEqual(package_native.release_destination().name, 'DictaScript-Native')
         side = package_native.release_destination(ROOT / 'dist/DictaScript-Native-phase1')

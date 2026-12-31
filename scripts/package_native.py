@@ -50,8 +50,12 @@ def check_compilation(work, rust=None):
                  'script_recorder','script_runtime','scriptgen','script_library','_dictascript_export',
                  'rpa_backend.uia','rpa_backend.desktop_ops','sensevoice_asr','tauri_runtime.app'):
         require(modules.get(name)=='CompiledPythonModule', 'Not a compiled application module: '+name)
+    # macos_office is imported lazily only when sys.platform == "darwin";
+    # the Windows engine never compiles it (the macOS PyInstaller build
+    # bundles it explicitly via --hidden-import).
     expected_app = {src.stem for src, _ in inputs()
-                    if src.parent==APP and src.name not in ('build_voice_exe.py','ui.py','tauri_sidecar.py')}
+                    if src.parent==APP and src.name not in ('build_voice_exe.py','ui.py','tauri_sidecar.py',
+                                                             'macos_office.py')}
     uncompiled = sorted(n for n in expected_app if modules.get(n)!='CompiledPythonModule')
     require(not uncompiled, 'Application modules missing from compiled code: '+', '.join(uncompiled))
     require(not {'webview','pythonnet','PyInstaller','nuitka','rpa_backend.ai','pynput'}.intersection(modules),
