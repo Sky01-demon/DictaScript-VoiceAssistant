@@ -288,6 +288,8 @@ def _transform_keys(cfg: dict, *, decrypt: bool) -> None:
                 section["api_key"] = validate_key(dictascript_dpapi.unprotect(key, scope))
             else:
                 section["api_key"] = dictascript_dpapi.protect(validate_key(key), scope)
+        except ConfigError:
+            raise
         except Exception:
             raise ConfigError("无法使用当前 Windows 用户的 DPAPI 处理密钥，请检查账户及服务地址，或重新设置密钥。") from None
 
