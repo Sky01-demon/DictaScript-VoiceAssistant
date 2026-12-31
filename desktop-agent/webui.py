@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import ctypes
 import json
+import math
 import os
 import re
 import shutil
@@ -4087,6 +4088,33 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                       "audio": {k: v for k, v in (info or {}).items() if k in
                                 ("duration_sec", "input_device", "input_hostapi", "input_rate", "resample_method")},
                        "note": "只识别，没有执行任何指令"}
+            try:
+                decode_ms = int(round(float(tr.get("decode_ms"))))
+            except (TypeError, ValueError):
+                decode_ms = None
+            if decode_ms is not None and 0 <= decode_ms <= 86_400_000:
+                result["decode_ms"] = decode_ms
+            ep = info.get("endpoint") if isinstance(info, dict) else None
+            if isinstance(ep, dict):
+                diag = {}
+                if ep.get("stop_reason") in ("endpoint", "max", "manual"):
+                    diag["stop_reason"] = ep["stop_reason"]
+                if ep.get("detection_path") in ("silero", "fallback"):
+                    diag["detection_path"] = ep["detection_path"]
+                threshold_ok = False
+                for key, minimum in (("threshold_ms", 1), ("tail_silence_ms", 0)):
+                    value = ep.get(key)
+                    if (isinstance(value, (int, float)) and not isinstance(value, bool)
+                            and math.isfinite(value)):
+                        ivalue = int(round(value))
+                        if minimum <= ivalue <= 86_400_000:
+                            diag[key] = ivalue
+                            if key == "threshold_ms":
+                                threshold_ok = True
+                if threshold_ok and isinstance(ep.get("adaptive"), bool):
+                    diag["adaptive"] = ep["adaptive"]
+                if diag:
+                    result["endpoint"] = diag
             with self.lock:
                 if generation != self._test_generation or self._closing:
                     self._remove_voice_file(wav_path)

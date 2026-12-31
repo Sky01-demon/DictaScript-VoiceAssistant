@@ -702,6 +702,68 @@ await test('barge-in affordance, live microphone meter and mini/compact voice st
   assert.equal(await el('compactView').getAttribute('data-state'), 'idle');
 });
 
+await test('mic test details separate endpoint wait from ASR time and omit inapplicable diagnostics', async () => {
+  await el('settingsBtn').click();
+  await page.locator('[data-section=voicePrefs]').click();
+  await page.waitForTimeout(250);
+  const base = {
+    ok: true, text: '测试文字', engine: 'sensevoice', model: '测试模型',
+    duration_sec: 2.69, elapsed_ms: 80,
+  };
+  for (const [threshold, tail] of [[350, 352], [500, 512], [620, 640]]) {
+    await set({
+      voice_test_result: {
+        ...base,
+        endpoint: {stop_reason: 'endpoint', detection_path: 'silero', adaptive: true,
+          threshold_ms: threshold, tail_silence_ms: tail},
+      },
+    }, 360);
+    const diag = await el('voiceMicTestDiagnostics').innerText();
+    assert.match(diag, /静音断句/, diag);
+    assert.match(diag, /检测路径：Silero VAD/, diag);
+    assert.ok(diag.includes(`断句阈值 ${threshold} ms（自适应）`), diag);
+    assert.ok(diag.includes(`实际尾静音 ${tail} ms`), diag);
+    assert.match(await el('voiceMicTestResult').innerText(), /识别耗时 80 ms/);
+  }
+  // Disabling adaptive shows the fixed threshold actually used.
+  await set({
+    voice_test_result: {
+      ...base,
+      endpoint: {stop_reason: 'endpoint', detection_path: 'silero', adaptive: false,
+        threshold_ms: 500, tail_silence_ms: 512},
+    },
+  }, 360);
+  assert.ok((await el('voiceMicTestDiagnostics').innerText()).includes('断句阈值 500 ms（固定）'));
+  // Fallback path is labelled honestly and decode time is a child of ASR time.
+  await set({
+    voice_test_result: {
+      ...base, decode_ms: 60,
+      endpoint: {stop_reason: 'endpoint', detection_path: 'fallback', adaptive: true,
+        threshold_ms: 350, tail_silence_ms: 360},
+    },
+  }, 360);
+  assert.match(await el('voiceMicTestDiagnostics').innerText(), /备用检测（WebRTC\/RMS）/);
+  assert.match(await el('voiceMicTestResult').innerText(), /识别耗时 80 ms（解码 60 ms）/);
+  // Max-duration and manual stops omit threshold and actual tail silence.
+  for (const [reason, label] of [['max', '达到最长录音'], ['manual', '手动停止']]) {
+    await set({voice_test_result: {
+      ...base,
+      endpoint: {stop_reason: reason, detection_path: 'silero'},
+    }}, 360);
+    const diag = await el('voiceMicTestDiagnostics').innerText();
+    assert.ok(diag.includes(label), diag);
+    assert.doesNotMatch(diag, /断句阈值|实际尾静音/, diag);
+    assert.match(await el('voiceMicTestResult').innerText(), /识别耗时 80 ms/);
+  }
+  // Old/retry results without endpoint data keep ASR time but show no endpoint line.
+  await set({voice_test_result: base}, 360);
+  assert.equal((await el('voiceMicTestDiagnostics').innerText()).trim(), '');
+  assert.match(await el('voiceMicTestResult').innerText(), /识别耗时 80 ms/);
+  await set({voice_test_result: {ok: false, error: '识别失败', duration_sec: 1.0}}, 360);
+  assert.equal((await el('voiceMicTestDiagnostics').innerText()).trim(), '');
+  assert.match(await el('voiceMicTestResult').innerText(), /测试失败：识别失败/);
+});
+
 // ============================================================ 6. mini orb states
 await test('mini floating orb distinguishes idle/listen/think/act/error/paused/tts states with real signal attributes', async () => {
   await page.setViewportSize({ width: 56, height: 56 });
