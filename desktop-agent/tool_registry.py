@@ -389,6 +389,22 @@ class ToolRegistry:
         base["risk_categories"] = list(spec.risk_categories)
         base["layer"] = layer_hint or spec.layers[0]
         handler_started = threading.Event()
+        resource_lock = threading.Lock()
+        resource_held = False
+        rkey = None
+
+        def release_resource() -> None:
+            """Release the per-target in-flight reservation at most once."""
+            nonlocal resource_held
+            if not resource_held or rkey is None:
+                return
+            with resource_lock:
+                if not resource_held:
+                    return
+                resource_held = False
+            with self._busy_lock:
+                self._resource_inflight[rkey] = max(0, self._resource_inflight.get(rkey, 1) - 1)
+
         try:
             ctx.check()
             if not isinstance(args, dict):
@@ -427,6 +443,7 @@ class ToolRegistry:
                     if self._resource_inflight.get(rkey, 0) > 0:
                         raise ToolError("E_RESOURCE_BUSY", "上一次针对同一目标的调用尚未退出，拒绝并发重复执行。", safe_to_fallback=False)
                     self._resource_inflight[rkey] = self._resource_inflight.get(rkey, 0) + 1
+                    resource_held = True
 
             self.stats["executions"] += 1
             def run_handler():
@@ -436,19 +453,22 @@ class ToolRegistry:
                     handler_started.set()
                     return spec.fn(args, child_ctx)
                 finally:
-                    if rkey is not None:
-                        with self._busy_lock:
-                            self._resource_inflight[rkey] = max(0, self._resource_inflight.get(rkey, 1) - 1)
+                    release_resource()
 
             fut = self._executor.submit(run_handler)
             try:
                 env = fut.result(timeout=budget)
             except FutureTimeout:
                 child_cancel.set()
-                fut.cancel()
+                cancelled = fut.cancel()
+                if cancelled:
+                    # The queued handler will never run, so its finally block
+                    # cannot release the reservation; release it here instead.
+                    release_resource()
                 self.stats["timeouts"] += 1
-                # Side-effecting calls that timed out are treated as unknown/possibly committed.
-                committed = spec.risk_level != "read" and not spec.idempotent
+                # Only a handler that actually started can have committed a side
+                # effect. A queued call cancelled before start did not run.
+                committed = handler_started.is_set() and spec.risk_level != "read" and not spec.idempotent
                 return {**base, "error_code": "E_TIMEOUT", "error": f"{spec.description[:30]} 超过 {budget:.1f}s 超时，已取消后续步骤；不会盲目重复。",
                         "side_effect_committed": committed, "layer": layer_hint or spec.layers[0],
                         "elapsed_ms": round((time.monotonic() - t0) * 1000, 2)}
@@ -496,11 +516,13 @@ class ToolRegistry:
             env["args_digest"] = hashlib.sha256(json.dumps(args, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:12]
             return env
         except ToolError as exc:
+            release_resource()
             return {**base, "ok": False, "verified": False, "error_code": exc.code, "error": _scrub(exc.message, ctx.cfg),
                     "side_effect_committed": handler_started.is_set() and not exc.safe_to_fallback and spec.risk_level != "read",
                     "safe_to_fallback": exc.safe_to_fallback, "layer": exc.layer or layer_hint or spec.layers[0],
                     "detail": exc.detail, "elapsed_ms": round((time.monotonic() - t0) * 1000, 2)}
         except Exception as exc:  # Defensive: never crash loop with raw tool trace
+            release_resource()
             return {**base, "ok": False, "verified": False, "error_code": "E_TOOL_EXCEPTION",
                     "error": f"{spec.name} 执行异常（{type(exc).__name__}），未继续重试。",
                     "side_effect_committed": handler_started.is_set() and spec.risk_level != "read",

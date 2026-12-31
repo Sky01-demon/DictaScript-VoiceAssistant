@@ -61,12 +61,58 @@ class ToolRegistryOCRTests(unittest.TestCase):
         r = self.reg.execute("zz_ocr_timeout_write", {"tag": "second"}, ToolContext())
         self.assertFalse(r["ok"])
         self.assertEqual(r.get("error_code"), "E_TIMEOUT", r)
+        self.assertIs(r.get("side_effect_committed"), False, r)
+        self.assertTrue(all(v == 0 for v in self.reg._resource_inflight.values()),
+                        self.reg._resource_inflight)
 
         release.set()
         occupier.result(timeout=2.0)
         # Drain every task queued before this barrier in the single-worker pool.
         single.submit(lambda: None).result(timeout=2.0)
         self.assertEqual(calls["second"], 0, "handler ran AFTER execute() already returned E_TIMEOUT")
+        retry = self.reg.execute("zz_ocr_timeout_write", {"tag": "second"}, ToolContext())
+        self.assertTrue(retry["ok"], retry)
+        self.assertEqual(calls["second"], 1)
+        self.assertTrue(all(v == 0 for v in self.reg._resource_inflight.values()),
+                        self.reg._resource_inflight)
+
+    def test_timeout_running_handler_holds_resource_until_handler_finishes(self):
+        started = threading.Event()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        calls = {"n": 0}
+
+        def fn(args, ctx):
+            calls["n"] += 1
+            started.set()
+            release.wait(3.0)
+            return {"ok": True, "data": {"wrote": calls["n"]}}
+
+        self.reg.register(_spec("zz_ocr_running_write", fn, risk="medium", timeout=0.2,
+                                params={"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}))
+        box = {}
+        t = threading.Thread(target=lambda: box.setdefault(
+            "r", self.reg.execute("zz_ocr_running_write", {"path": "same-target"}, ToolContext())))
+        t.start()
+        self.assertTrue(started.wait(2.0))
+        t.join(3.0)
+        self.assertFalse(t.is_alive())
+        r = box["r"]
+        self.assertFalse(r["ok"])
+        self.assertEqual(r.get("error_code"), "E_TIMEOUT", r)
+        self.assertIs(r.get("side_effect_committed"), True, r)
+        # The handler is still running, so the same target must remain busy.
+        busy = self.reg.execute("zz_ocr_running_write", {"path": "same-target"}, ToolContext())
+        self.assertEqual(busy.get("error_code"), "E_RESOURCE_BUSY", busy)
+        release.set()
+        deadline = time.time() + 3.0
+        while time.time() < deadline and any(self.reg._resource_inflight.values()):
+            time.sleep(0.02)
+        self.assertTrue(all(v == 0 for v in self.reg._resource_inflight.values()),
+                        self.reg._resource_inflight)
+        retry = self.reg.execute("zz_ocr_running_write", {"path": "same-target"}, ToolContext())
+        self.assertTrue(retry["ok"], retry)
+        self.assertEqual(calls["n"], 2)
 
     def test_resource_busy_before_handler_is_not_side_effect_committed(self):
         started = threading.Event()
