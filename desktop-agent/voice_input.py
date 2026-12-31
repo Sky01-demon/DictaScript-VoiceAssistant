@@ -416,6 +416,8 @@ class MicRecorder:
                                     auto_reason = ev
                                     self._phase = "finishing"
                                     break
+                                if detector is not None and detector.speech_started:
+                                    self._phase = "silence_wait" if detector.silence_ms_seen else "speaking"
                     break
                 except Exception as exc:  # try next native-rate device on open failure
                     last_exc = exc

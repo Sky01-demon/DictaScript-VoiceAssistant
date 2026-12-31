@@ -123,6 +123,28 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(stream.options['blocksize'], 480)
         self.assertFalse(self.wav.exists())
 
+    def test_fallback_reports_speech_pause_and_resumption(self):
+        phases = []
+        voiced = iter([True] * 9 + [False] * 2 + [True] + [False] * 12)
+
+        def read(n):
+            if not phases or phases[-1] != rec.vad_phase:
+                phases.append(rec.vad_phase)
+            return (b'\x00\x10' if next(voiced) else b'\x00\x00') * n, False
+
+        self.stream(read)
+        rec = voice_input.MicRecorder(silence_ms=500, endpoint_adaptive=True, vad_model_path='missing')
+        with patch.object(endpoint_vad, 'acquire_silero_vad', side_effect=OSError('not installed')), \
+                patch.dict(sys.modules, webrtcvad=None):
+            rec.start(self.wav)
+            self.assertTrue(rec.auto_evt.wait(3))
+            info = rec.stop()
+        self.assertTrue(info['vad_fallback'])
+        self.assertTrue(info['auto_stop'])
+        self.assertFalse(info['truncated'])
+        self.assertEqual(phases, ['listening', 'speaking', 'silence_wait', 'speaking', 'silence_wait'])
+        self.assertEqual(rec.vad_phase, 'idle')
+
     def test_discontinuous_samples_and_partial_writes_are_discarded(self):
         for data, overflow in ((bytes(1024), True), (b'', False)):
             with self.subTest(overflow=overflow):
