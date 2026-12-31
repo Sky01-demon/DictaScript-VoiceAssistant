@@ -98,9 +98,14 @@ class AgentLaneIntegrationTests(unittest.TestCase):
 
 class RouterNegationAndAliasTests(unittest.TestCase):
     def test_continuous_exit_negation_not_treated_as_exit(self):
-        for bad in ("不要退出对话", "别退出对话", "不要停止聆听", "先别退出持续对话", "我不想退出对话", "不要关闭持续对话"):
+        for bad in ("不要退出对话", "别退出对话", "不要停止聆听", "先别退出持续对话",
+                    "我不想退出对话", "不要关闭持续对话", "不退出对话", "不能退出对话",
+                    "不要再退出对话", "先不要关闭持续对话"):
             self.assertFalse(router.is_continuous_exit_command(bad), bad)
-        for good in ("退出对话", "请退出对话", "停止聆听", "退出持续对话"):
+        for good in ("退出对话", "请退出对话", "停止聆听", "退出持续对话",
+                     "退出对话，不用了", "退出对话，不想再聊了", "停止聆听，不用了",
+                     "退出对话，不用继续了", "不用了，退出对话", "退出对话，别担心",
+                     "别担心，退出对话", "不聊了，退出对话"):
             self.assertTrue(router.is_continuous_exit_command(good), good)
 
     def test_tieba_alias_not_stripped_as_modal_ba(self):

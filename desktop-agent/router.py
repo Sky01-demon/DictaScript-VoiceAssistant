@@ -186,7 +186,12 @@ def is_stop_command(text: str) -> bool:
 def is_continuous_exit_command(text: str) -> bool:
     """Local zero-model exit phrase for the continuous conversation mode."""
     t = re.sub(r"[\s，。.!！?？、]+", "", _clean(text)).lower()
-    if not t or re.search(r"(?:不要|不用|不想|先别|暂时别|勿|禁止|别退出|别结束|别关闭|别停)", t):
+    if not t or re.search(
+        r"(?:不要|不用|不想|不能|不可以|不许|不准|不需要|没必要|不打算|不准备|先别|暂时别|别|勿|禁止|不)"
+        r"(?:再|继续|先|暂时|立刻|马上|现在就|这么|那么|急着|忙着)?"
+        r"(?:退出|结束|关闭|停止|停)",
+        t,
+    ):
         return False
     return any(k in t for k in _CONTINUOUS_EXIT_PHRASES)
 
