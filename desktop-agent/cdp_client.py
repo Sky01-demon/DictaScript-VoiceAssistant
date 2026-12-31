@@ -221,10 +221,7 @@ class CdpBrowserConnection:
                 except CdpError:
                     break
                 except Exception:
-                    if self._closed.is_set():
-                        break
-                    time.sleep(0.05)
-                    continue
+                    break
                 try:
                     msg = json.loads(raw)
                 except Exception:
