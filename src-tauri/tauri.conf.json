@@ -1,6 +1,6 @@
 {
   "productName": "DictaScript",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "identifier": "io.dictascript.desktop",
   "build": {
     "frontendDist": "../desktop-agent/web"

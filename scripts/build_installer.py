@@ -106,7 +106,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--package", type=Path, default=ROOT / "dist/DictaScript-Native")
     ap.add_argument("--out", type=Path, default=ROOT / "dist/release")
-    ap.add_argument("--version", default="1.0.4")
+    ap.add_argument("--version", default="1.0.5")
     opt = ap.parse_args()
     package, out = opt.package.resolve(strict=True), opt.out.resolve()
     version = opt.version

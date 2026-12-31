@@ -25,9 +25,21 @@ _SCREEN = re.compile(r'屏幕|看屏|画面|桌面|截图|录屏|窗口|浮窗|�
                      r'然后|接着|并且|再帮我|://|[A-Za-z]:[\\/]|[\r\n]')
 
 
+# Same local web-search gate as router.route_fast so text_question never steals a local search.
+_LOCAL_SEARCH = re.compile(r"^(?:在)?(?:网上|网页|百度|必应|谷歌)?\s*(?:搜索|搜一下|搜一搜|搜|查一下|查一查)\s*[：:]?\s*(.{1,160})$")
+
+
 def text_question(text: str) -> bool:
     if not isinstance(text,str) or not 3 <= len(text) <= 2048:
         return False
+    from router import dictation_text
+    if dictation_text(text) is not None:
+        return False
+    m_search = _LOCAL_SEARCH.match(text.strip())
+    if m_search:
+        term = m_search.group(1).strip()
+        if term and not re.fullmatch(r"什么|啥|怎么|哪里|多少", term) and not re.search(r"文件|窗口|应用|文件夹|记录|日志", term):
+            return False
     cleaned = re.sub(r'[ \t，,]+','',text.strip())
     return not _SCREEN.search(cleaned) and bool(_QUESTION.match(cleaned))
 

@@ -1,14 +1,37 @@
 # DictaScript · Windows 独立桌面助手
 
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/Sky01-demon/DictaScript-VoiceAssistant?display_name=tag&sort=semver&label=release)](https://github.com/Sky01-demon/DictaScript-VoiceAssistant/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4)](https://github.com/Sky01-demon/DictaScript-VoiceAssistant/releases/latest)
+[![GitHub stars](https://img.shields.io/github/stars/Sky01-demon/DictaScript-VoiceAssistant?style=social)](https://github.com/Sky01-demon/DictaScript-VoiceAssistant/stargazers)
+
+**简体中文** | [English](README.en.md)
+
 可以用语音或打字操作电脑，完成后把合适的操作存成可复用脚本。程序、模型设置和脚本库均独立，不启动其他平台，不读取其他产品的配置或密钥。
 
-## 许可证
+<p align="center">
+  <img src="docs/assets/readme/native-dark.png" alt="DictaScript 原生版深色主题：语音/文字指令输入、单次指令、持续对话与长任务" width="850">
+</p>
+<p align="center">
+  <img src="docs/assets/readme/native-light.png" alt="DictaScript 原生版浅色主题" width="850">
+</p>
+<p align="center"><sub>原生版界面：深色 / 浅色主题（Windows 10/11 x64）</sub></p>
 
-本项目自有代码采用 **Apache License 2.0**（见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）。第三方组件、SDK 与模型资产按其各自许可和声明执行，详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) 与 [第三方模型声明](third-party-models/README.md)。源码仓库不包含语音模型权重或预编译安装包；发布用安装包/便携包会随附对应第三方模型许可文本。
+## 为什么是 DictaScript
 
-## 参与贡献与安全
+- **动嘴就能操作电脑**：语音或打字下达指令，助手在本机执行真实的桌面操作——打开应用、整理窗口、读取页面、处理表格；支持单次指令、持续对话和长任务。
+- **本地优先，云端可选**：默认用本机 SenseVoice 离线识别语音，快捷指令在本地执行；模型可换成自己的 OpenAI 兼容服务或本机 Ollama，截图默认不落盘。
+- **把一次操作变成可复用脚本**：成功的操作可直接「存为脚本」，之后用参数化预览确认再回放；智能流程中心还能把自然语言流程沉淀成可重复使用的自动化。
+- **安全边界先于自动化**：支付与账号凭据类操作必须每次人工确认，权限弹窗不代点；预览票据、只读文件预览、截断录音强制审阅，`Ctrl+Alt+Q` 随时急停。
+- **下载即用，开源可查**：提供 Windows 安装包与便携包（自带离线模型与运行环境），不需要另装 Python / Node / Rust；自有代码采用 Apache License 2.0。
 
-欢迎提交问题、修复和体验改进。开始前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [SECURITY.md](SECURITY.md)；安全漏洞请通过 GitHub 私密漏洞报告提交，**不要在公开 Issue、PR 或截图中附带 API Key、令牌、真实配置、录音、个人路径或业务数据**。所有贡献按 Apache License 2.0 授权。
+## 快速开始（3 步跑通）
+
+1. **下载安装**：打开 [最新 Release](https://github.com/Sky01-demon/DictaScript-VoiceAssistant/releases/latest)，下载 `DictaScript-VoiceAssistant-<版本>-windows-x64-setup.exe`（推荐，无需管理员权限）或 `DictaScript-VoiceAssistant-<版本>-windows-x64-portable.zip`。如遇到 SmartScreen「未知发布者」提示，请先对照 `SHA256SUMS.txt` 核对文件。需要 Windows 10/11 x64 和 Microsoft Edge WebView2 Runtime。
+2. **打开助手**：点击「说话」或按 `Ctrl+Alt+D`，也可以直接在输入框打字。先试一句「等待 200 毫秒」或「打开计算器」；快捷指令和脚本无需配置模型，需要 AI 能力时再点右上角「配置模型」。
+3. **用起来**：`Ctrl+Alt+Q` 随时急停（也支持快速按两次 Esc）；`Ctrl+K` 聚焦输入框，`↑` 调出本次运行的历史指令；成功的操作可以「存为脚本」以后复用。
+
+> 更完整的安装说明、模型配置、脚本录制、安全边界和隐私说明见下方章节。首次使用建议先读「[第一次使用](#第一次使用)」与「[数据与隐私](#数据与隐私)」。
 
 ## 第一次使用
 
@@ -357,7 +380,7 @@ open dist/DictaScript.app
 - Office 写入路径限制在受保护根目录之外（`/System`、`/Library`、`/Applications`、`/usr`、
   `/bin`、`/sbin`、`/etc`、`/private/etc`、`/var/db`、`/private/var/db`、`~/.Trash`、
   `~/Library/Keychains`、`~/Library/LaunchAgents` 等），并对符号链接解析后的真实路径做校验。
-  宏文件说明：`office_sheet_append` 与 `office_doc_read` 会在打开 `.xlsm` / `.xltm` / `.xlam` 前拒绝；`office_sheet_read` 仍会以只读方式打开这类文件读取单元格内容，不会保存，因此不会改写或剥离宏。
+  宏文件说明：`office_sheet_append` 与 `office_doc_read` 会在打开 `.xlsm` / `.xltm` / `.xlam` 前拒绝；`office_sheet_read` 支持以只读方式读取 `.xlsm` / `.xltm` 的单元格内容（不会保存，因此不会改写或剥离宏），不支持 `.xlam`。
 - `app_open` 仅允许 http/https 网址、白名单应用与普通文件，拒绝 `.command` / `.sh` /
   任意 `.app` 包（含大写 `.APP`、指向 `.app` 的符号链接与 `.app/Contents/MacOS` 内程序）
   等可执行目标；`Terminal.app` 不在白名单内。
@@ -373,8 +396,16 @@ open dist/DictaScript.app
 - 主密钥轮换：直接替换主密钥会让已保存的 API Key 无法解密。需要轮换时，应先用旧主密钥解密已保存的密钥，
   写入新主密钥后再重新加密保存；当前版本不提供自动轮换。`macos_platform.forget_cached_master_key()`
   只清除进程内缓存，不改动钥匙串条目。
-- 第三方依赖的许可文本：`build_macos.sh` 会把 `.venv` 中已安装发行包的 LICENSE/COPYING/NOTICE 文件复制到
+- 第三方依赖的许可文本：`build_macos.sh` 会把 `.venv` 中已安装发行包的 LICENSE/LICENCE/COPYING/NOTICE 文件复制到
   `.app` 的 `Contents/Resources/licenses/third-party/`，并生成清单。找不到许可文件的包会列在清单里，仍需人工核对。
+
+## 许可证
+
+本项目自有代码采用 **Apache License 2.0**（见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）。第三方组件、SDK 与模型资产按其各自许可和声明执行，详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) 与 [第三方模型声明](third-party-models/README.md)。源码仓库不包含语音模型权重或预编译安装包；发布用安装包/便携包会随附对应第三方模型许可文本。
+
+## 参与贡献与安全
+
+欢迎提交问题、修复和体验改进。开始前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 与 [SECURITY.md](SECURITY.md)；安全漏洞请通过 GitHub 私密漏洞报告提交，**不要在公开 Issue、PR 或截图中附带 API Key、令牌、真实配置、录音、个人路径或业务数据**。所有贡献按 Apache License 2.0 授权。
 
 ## 开发与验证（非日常使用）
 

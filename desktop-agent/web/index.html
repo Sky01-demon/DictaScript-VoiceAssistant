@@ -937,8 +937,10 @@
   .history-item.ok .history-mark{background:var(--p-ok-soft);color:var(--p-ok);}
   .history-item.fail .history-mark{background:var(--p-err-soft);color:var(--p-err);}
   .history-item.pending .history-mark{background:var(--p-accent-soft);color:var(--p-accent);}
+  .history-item.unverified .history-mark{background:var(--p-warn-soft);color:var(--p-warn);}
   .history-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
   .history-empty{padding:14px 8px;text-align:center;font-size:12px;color:var(--p-faint);}
+  .review-notice{margin:10px 17px 0;padding:8px 11px;border-radius:9px;background:var(--p-warn-soft);color:var(--p-warn);font-size:12px;line-height:1.55;overflow-wrap:anywhere;}
   @media(max-width:430px){.history-note{display:none;}}
 
   /* buttons, plan, task, result, activity */
@@ -1432,6 +1434,7 @@
         </div>
       </div>
       <div id="inputError" role="alert" class="hidden"></div>
+      <div id="reviewNotice" class="review-notice hidden" role="status" aria-live="polite"></div>
       <div class="last-heard hidden" id="lastHeard">
         <span id="heardText"></span><button class="chip" id="voiceEditBtn" type="button">修改文字</button>
         <button class="chip hidden" id="reviewDiscard" type="button">丢弃</button>
@@ -3190,6 +3193,22 @@
     return Array.isArray(S?.history) ? S.history.filter(x => x && typeof x.instruction === 'string' && x.instruction) : [];
   }
 
+  // pending is authoritative for an in-flight turn. A finished entry without a
+  // verified outcome (ok=null) is its own warn state, never "still running".
+  function historyStatus(item) {
+    const pending = item?.pending;
+    if (pending === true) return { state: 'pending', mark: '…', label: '执行中' };
+    if (pending === false) {
+      if (item.ok === true) return { state: 'ok', mark: '✓', label: '成功' };
+      if (item.ok === false) return { state: 'fail', mark: '✕', label: '失败' };
+      return { state: 'unverified', mark: '?', label: '结果未核实' };
+    }
+    // Older state payloads had no pending flag; preserve their previous meaning.
+    if (item?.ok === true) return { state: 'ok', mark: '✓', label: '成功' };
+    if (item?.ok === false) return { state: 'fail', mark: '✕', label: '失败' };
+    return { state: 'pending', mark: '…', label: '执行中' };
+  }
+
   function resetHistoryNav() {
     historyIdx = -1;
     historyDraft = '';
@@ -3208,14 +3227,18 @@
       return;
     }
     items.slice(0, 16).forEach((item, idx) => {
+      const status = historyStatus(item);
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'history-item ' + (item.ok === true ? 'ok' : item.ok === false ? 'fail' : 'pending') + (idx === historyIdx ? ' active' : '');
+      btn.className = 'history-item ' + status.state + (idx === historyIdx ? ' active' : '');
       btn.setAttribute('role', 'option');
+      btn.setAttribute('aria-label', status.label + '：' + item.instruction);
       btn.dataset.index = String(idx);
       const mark = document.createElement('span');
       mark.className = 'history-mark';
-      mark.textContent = item.ok === true ? '✓' : item.ok === false ? '✕' : '…';
+      mark.setAttribute('aria-hidden', 'true');
+      mark.title = status.label;
+      mark.textContent = status.mark;
       const text = document.createElement('span');
       text.className = 'history-text';
       text.textContent = item.instruction;
@@ -3799,6 +3822,17 @@
       $('voiceEditBtn').disabled = active || testing || !heard;
       $('reviewDiscard').classList.toggle('hidden', !review);
       $('reviewDiscard').disabled = submitting;
+    }
+    const reviewNotice = $('reviewNotice');
+    if (reviewNotice) {
+      const rawLimit = Number(st.voice_review_truncated_seconds);
+      const truncated = review && Number.isFinite(rawLimit) && rawLimit > 0;
+      const limit = truncated ? String(Math.round(rawLimit * 100) / 100) : '';
+      const notice = truncated
+        ? '录音达到最长 ' + limit + ' 秒，后段可能未录入。请核对识别文字是否完整，再发送、修改或重录。'
+        : '';
+      if (reviewNotice.textContent !== notice) reviewNotice.textContent = notice;
+      reviewNotice.classList.toggle('hidden', !notice);
     }
     if ($('voiceRetryRow')) {
       $('voiceRetryRow').style.display = st.voice_can_retry && !active && !attention ? '' : 'none';
@@ -5283,12 +5317,14 @@
     ready: () => readySent,
     theme: () => document.documentElement.getAttribute('data-theme') || 'dark',
     historyItems: () => historyItems().map(x => x.instruction),
+    historyStates: () => historyItems().map(x => ({ instruction: x.instruction, ...historyStatus(x), pending: x.pending, ok: x.ok })),
     measure: () => measureHeight(),
     phase: () => (S ? S.phase : null),
     busy: () => !!(S && S.busy),
     state: () => ({ ready: readySent, phase: S && S.phase, busy: S && S.busy, plan: !!(S && S.plan), result: S && S.result, status: S && S.status, model: S && S.model, settingsOpen, compact: compactMode, input: $('cmdInput').value,
       mode: S && S.mode, continuous: S && S.continuous, permanent_grant: S && S.permanent_grant, task: S && S.task, script_generating: S && S.script_generating,
       voice_enabled: S && S.voice_enabled, voice_recording: S && S.voice_recording, voice_busy: S && S.voice_busy, voice_route: S && S.voice_route, voice_model: S && S.voice_model, voice_transcript: S && S.voice_transcript,
+      voice_review_truncated_seconds: S && S.voice_review_truncated_seconds,
       voice_queue_enabled: S && S.voice_queue_enabled, voice_queue_pending: S && S.voice_queue_pending, voice_queue_text: S && S.voice_queue_text,
       voice_followup_allowed: S && S.voice_followup_allowed, voice_followup_recording: S && S.voice_followup_recording, voice_followup_busy: S && S.voice_followup_busy,
       network_mode: S && S.network_mode, script_recording: S && S.script_recording, script_last: S && S.script_last }),

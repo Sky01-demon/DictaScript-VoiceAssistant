@@ -65,7 +65,8 @@ await page.addInitScript(() => {
     set_voice_preferences: (review, pause) => { st.voice_review_before_send=review; st.voice_silence_ms=pause; },
     set_voice_cloud_config: cfg => { st.voice_cloud_base_url=cfg.base_url; st.voice_cloud_model=cfg.model; },
     confirm: () => { Object.assign(st, { phase:'idle', busy:false, plan:null }); },
-    send_review: () => { Object.assign(st, { phase:'done', voice_review:false, busy:false }); },
+    send_review: () => { Object.assign(st, { phase:'done', voice_review:false, busy:false, voice_review_truncated_seconds:null }); },
+    discard_voice: () => { Object.assign(st, { phase:'idle', voice_review:false, voice_transcript:'', busy:false, voice_review_truncated_seconds:null }); },
     stop: () => { Object.assign(st, { phase:'idle', voice_recording:false, voice_busy:false, busy:false }); },
     voice_start: () => {
       if (!window.testMic) return {ok:false, error:'没有可用的麦克风'};
@@ -264,6 +265,67 @@ try {
     await shot('review');
     await el('sendBtn').click();
     assert.deepEqual(await page.evaluate(() => window.testCalls.filter(c => ['submit','send_review'].includes(c[0]))), [['send_review','打开计算器',2]]);
+  });
+  await test('truncated review shows the configured limit and preserves edit, send and discard', async () => {
+    await page.setViewportSize({width:632,height:680});
+    await el('cmdInput').fill('已有草稿');
+    await set({phase:'review', voice_review:true, voice_generation:11, busy:false, plan:null,
+      voice_transcript:'这是触顶后的识别原文', voice_review_truncated_seconds:20});
+    const shown20 = '录音达到最长 20 秒，后段可能未录入。请核对识别文字是否完整，再发送、修改或重录。';
+    await page.waitForFunction(() => {
+      const n = document.getElementById('reviewNotice');
+      return n && !n.classList.contains('hidden') && n.textContent.includes('20') &&
+        window.__agentTest.state().voice_review_truncated_seconds === 20;
+    });
+    assert.equal(await el('reviewNotice').innerText(), shown20);
+    assert.equal(await el('reviewNotice').getAttribute('role'), 'status');
+    assert.ok(await el('reviewNotice').isVisible());
+    assert.ok(await el('reviewDiscard').isVisible());
+    assert.equal(await el('cmdInput').inputValue(), '已有草稿');
+    assert.ok(await el('sendBtn').isDisabled());
+    assert.deepEqual(await page.evaluate(() => window.testCalls.filter(c => ['submit','send_review','discard_voice'].includes(c[0]))), []);
+    await shot('review-truncated');
+
+    // The limit comes from backend state; it is not hard-coded in the renderer.
+    await set({voice_review_truncated_seconds: 37.5});
+    await page.waitForFunction(() => document.getElementById('reviewNotice').textContent.includes('37.5'));
+    assert.equal(await el('reviewNotice').innerText(), shown20.replace('20', '37.5'));
+
+    // Existing edit + send path still sends only the deliberately edited text.
+    await el('voiceEditBtn').click();
+    assert.equal(await el('cmdInput').inputValue(), '这是触顶后的识别原文');
+    await el('cmdInput').fill('修改后的指令');
+    assert.ok(await el('sendBtn').isEnabled());
+    await el('sendBtn').click();
+    assert.deepEqual(await page.evaluate(() => window.testCalls.filter(c => ['submit','send_review'].includes(c[0]))),
+      [['send_review','修改后的指令',11]]);
+    await page.waitForFunction(() => !window.testState.voice_review &&
+      document.getElementById('reviewNotice').classList.contains('hidden'));
+    assert.ok(await el('reviewNotice').isHidden());
+
+    // Discard still restores the pre-review draft and removes the notice.
+    await el('cmdInput').fill('丢弃后应保留的草稿');
+    await set({phase:'review', voice_review:true, voice_generation:12, busy:false, plan:null,
+      voice_transcript:'第二次触顶', voice_review_truncated_seconds:20});
+    await page.waitForFunction(() => !document.getElementById('reviewNotice').classList.contains('hidden') &&
+      window.__agentTest.state().voice_review_truncated_seconds === 20);
+    await el('reviewDiscard').click();
+    await page.waitForFunction(() => !window.testState.voice_review &&
+      document.getElementById('reviewNotice').classList.contains('hidden'));
+    assert.deepEqual(await page.evaluate(() => window.testCalls.filter(c => c[0] === 'discard_voice')), [['discard_voice']]);
+    assert.equal(await el('cmdInput').inputValue(), '丢弃后应保留的草稿');
+    assert.equal(await el('reviewNotice').innerText(), '');
+  });
+  await test('normal review keeps its existing hint without a truncation notice', async () => {
+    await page.setViewportSize({width:632,height:680});
+    await set({phase:'review', voice_review:true, voice_generation:3, busy:false, plan:null,
+      voice_transcript:'正常静音结束', voice_review_truncated_seconds:null});
+    await page.waitForFunction(() => window.__agentTest.state().voice_review_truncated_seconds == null);
+    assert.ok(await el('reviewNotice').isHidden());
+    assert.equal(await el('reviewNotice').innerText(), '');
+    assert.ok(await el('lastHeard').isVisible());
+    assert.ok(await el('reviewDiscard').isVisible());
+    assert.equal(await el('cmdInput').inputValue(), '正常静音结束');
   });
   await test('confirm supersedes settings and mini, no duplicate decision', async () => {
     await el('settingsBtn').click();

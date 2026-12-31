@@ -684,6 +684,7 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
             "voice_test_result": None,
             "voice_transcript": "",
             "voice_review": False,
+            "voice_review_truncated_seconds": None,
             "last_voice_wav": "",
             "voice_can_retry": False,
             "script_last": None,
@@ -1555,6 +1556,18 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
             "elapsed_ms": int((time.time() - self._run_started) * 1000) if self._run_started else 0,
         }
 
+    def _voice_review_truncated_seconds(self) -> float | None:
+        """Expose the recording cap only while a max-duration review is open."""
+        if not self.state.get("voice_review"):
+            return None
+        try:
+            seconds = float(self.state.get("voice_review_truncated_seconds") or 0)
+        except (TypeError, ValueError):
+            return None
+        if not (0 < seconds < 1e6):
+            return None
+        return round(seconds, 2)
+
     def _public_state(self) -> dict[str, Any]:
         routes = self._routes_info()
         mi = routes.get(str((self.cfg.get('model') or {}).get('route') or 'cloud'), routes['local'])
@@ -1574,6 +1587,7 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                 "voice_tts_speaking": bool(self._tts_speaking),
                 "voice_transcript": self.state.get("voice_transcript") or "",
                 "voice_review": bool(self.state.get("voice_review")),
+                "voice_review_truncated_seconds": self._voice_review_truncated_seconds(),
                 "voice_followup_recording": bool(self.state.get("voice_followup_recording")),
                 "voice_followup_busy": bool(self.state.get("voice_followup_busy")),
                 "voice_queue_pending": self._voice_queue is not None,
@@ -4231,6 +4245,15 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
         options = {'expected_generation': generation}
         if info.get('truncated'):
             options['review_only'] = True
+            # The recorder knows the limit it actually applied. Fall back to the
+            # configured value for older recorder payloads and test fixtures.
+            limit = info.get('max_seconds')
+            if limit is None:
+                limit = (self.cfg.get('voice') or {}).get('max_record_seconds', 20)
+            try:
+                options['truncated_seconds'] = max(0.0, float(limit))
+            except (TypeError, ValueError):
+                options['truncated_seconds'] = 20.0
         threading.Thread(target=self._voice_worker, args=(info["path"], info["duration_sec"]),
                          kwargs=options,
                          name="desktop-web-voice", daemon=True).start()
@@ -4453,6 +4476,7 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                 return {"ok": False, "error": "请先停止当前操作"}
             self._clear_last_voice_retry_state()
             self.state.update(voice_review=False, voice_transcript="", result=None,
+                              voice_review_truncated_seconds=None,
                               phase="idle", status="已丢弃本次语音", status_kind="info")
             if self.state.get("continuous"):
                 self._schedule_continuous_relisten(self._continuous_epoch)
@@ -4468,6 +4492,8 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
             result = self.submit(text)
             if not result.get("ok"):
                 self.state["voice_review"] = True
+            else:
+                self.state["voice_review_truncated_seconds"] = None
             return result
 
     def retry_last_voice(self) -> dict[str, Any]:
@@ -4517,7 +4543,8 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                     return
 
     def _voice_worker(self, wav_path: str, duration_sec: float, *, review_only: bool = False,
-                      owned: bool = True, expected_generation: int | None = None) -> None:
+                      owned: bool = True, expected_generation: int | None = None,
+                      truncated_seconds: float | None = None) -> None:
         # A cancelled cloud call can finish after the next command has started.
         # The unique file guards pre-start cancellation; the generation guards
         # in-flight results, errors and the final handoff to submit().
@@ -4558,7 +4585,7 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                 self._voice_path = None
                 finished.set()
                 self._accept_transcript(tr, duration_sec, review_only or bool(cfg['voice'].get('review_before_send')),
-                                        text, pp, generation)
+                                        text, pp, generation, truncated_seconds=truncated_seconds)
         finally:
             finished.set()
             with self.lock:
@@ -4569,7 +4596,8 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                 self._remove_voice_file(wav_path)
 
     def _accept_transcript(self, tr: dict, duration_sec: float, review: bool,
-                           text: str, pp: dict, generation: int) -> None:
+                           text: str, pp: dict, generation: int,
+                           truncated_seconds: float | None = None) -> None:
         """Commit this voice turn while holding the same lock as stop/submit."""
         _followup_busy_hint = False
         try:
@@ -4668,8 +4696,17 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                 self._clear_caption()
                 self._expand_for_attention()
                 self._restore_edge_hidden()
+                review_truncated = None
+                if truncated_seconds is not None:
+                    try:
+                        limit = float(truncated_seconds)
+                    except (TypeError, ValueError):
+                        limit = 0.0
+                    if 0 < limit < 1e6:
+                        review_truncated = round(limit, 2)
                 self.state.update(voice_review=True, compact=False, phase="review", status_kind="waiting",
-                                  status="文字已识别，尚未执行。可修改后发送，或丢弃。", result=None)
+                                  status="文字已识别，尚未执行。可修改后发送，或丢弃。", result=None,
+                                  voice_review_truncated_seconds=review_truncated)
                 return
             if generation != self._voice_generation or self._closing:
                 return
@@ -4727,7 +4764,8 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
         with self.lock:
             followup_busy = bool(self._voice_followup_mode and self.state.get("busy"))
             self._clear_voice_followup_locked()
-            self.state.update(voice_busy=False, voice_transcript="", voice_review=False)
+            self.state.update(voice_busy=False, voice_transcript="", voice_review=False,
+                              voice_review_truncated_seconds=None)
             if followup_busy:
                 self.state.update(status_kind="info",
                                   status="没听清下一句，未加入排队（当前任务继续）：" + msg[:160])
