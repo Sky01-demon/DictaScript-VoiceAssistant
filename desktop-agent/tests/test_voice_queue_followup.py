@@ -458,6 +458,8 @@ class QueueLifecycleTests(VoiceQueueTestCase):
         drain.assert_not_called()
         self.assertIsNone(api._voice_queue)
         self.assertEqual(api.state["phase"], "error")
+        self.assertIn("boom", api.state["status"])
+        self.assertEqual(api.state["result"]["error"], "boom")
         self.assertIn("排队语音未执行", api.state["status"])
 
     def test_tts_completion_triggers_drain_and_blocks_continuous_relisten(self):
@@ -625,6 +627,159 @@ class QueueLifecycleTests(VoiceQueueTestCase):
         self.assertFalse(api.get_state()["voice_queue_pending"])
         self.assertEqual(api.state["phase"], "done")
         self.assertEqual(api.state["result"]["say"], "完成：第二句")
+
+
+class LateFollowUpOrderingTests(VoiceQueueTestCase):
+    """Issue #22: a follow-up recording must stay bound to the task it served."""
+
+    def _wait_for(self, predicate, timeout=5.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.02)
+        return False
+
+    def _start_late_followup(self, asr_text, asr_release, asr_error=None):
+        api = self.api
+        asr_started = threading.Event()
+
+        def fake_transcribe(_cfg, _wav):
+            asr_started.set()
+            if not asr_release.wait(5.0):
+                raise model_client.VoiceUnavailable("test ASR timeout")
+            if asr_error is not None:
+                raise asr_error
+            return {"text": asr_text, "route": "sensevoice"}
+
+        self.enterContext(mock.patch.object(model_client, "transcribe_wav", side_effect=fake_transcribe))
+        rec = _FakeRecorder()
+        self.enterContext(mock.patch.object(webui, "MicRecorder", return_value=rec))
+        wav = self.root / "followup-late.wav"
+        wav.write_bytes(b"RIFF-test")
+        rec.stop = mock.Mock(return_value={"path": str(wav), "duration_sec": 0.5})
+        self.assertTrue(api.voice_start()["ok"], "voice_start")
+        self.assertTrue(api.state["voice_followup_recording"])
+        r = api._finish_recording()
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(asr_started.wait(3.0), "ASR did not start")
+
+    def _launch_first_task(self, first_result, release_task, started, calls):
+        api = self.api
+
+        def fake_run(text, **kwargs):
+            calls.append(text)
+            if text == "第一句":
+                started.set()
+                if not release_task.wait(5.0):
+                    raise RuntimeError("task release timeout")
+                return first_result
+            return self._task_ok(text)
+
+        self.enterContext(mock.patch.object(api.agent, "run", side_effect=fake_run))
+        self.assertTrue(api.submit("第一句")["ok"])
+        self.assertTrue(started.wait(3.0), "task did not start")
+
+    def test_task_finishes_before_late_transcript_success_runs_exactly_once(self):
+        api = self.api
+        release_task, release_asr = threading.Event(), threading.Event()
+        self.addCleanup(release_task.set)
+        self.addCleanup(release_asr.set)
+        calls, started = [], threading.Event()
+        self._launch_first_task(self._task_ok("第一句"), release_task, started, calls)
+        self._start_late_followup("第二句", release_asr)
+
+        release_task.set()
+        self.assertTrue(self._wait_for(lambda: not api.state.get("busy")
+                                       and api._last_task_outcome is not None))
+        self.assertEqual(api.state["phase"], "done")
+        self.assertEqual(calls, ["第一句"])
+        release_asr.set()
+
+        self.assertTrue(self._wait_for(lambda: calls == ["第一句", "第二句"]
+                                       and not api.state.get("busy")
+                                       and api.state.get("phase") == "done"))
+        time.sleep(0.35)
+        self.assertEqual(calls, ["第一句", "第二句"])
+        self.assertIsNone(api._voice_queue)
+        self.assertFalse(api._voice_followup_mode)
+        self.assertEqual(api.state["result"]["say"], "完成：第二句")
+
+    def test_task_finishes_before_late_transcript_failure_keeps_error_and_skips_next(self):
+        api = self.api
+        release_task, release_asr = threading.Event(), threading.Event()
+        self.addCleanup(release_task.set)
+        self.addCleanup(release_asr.set)
+        calls, started = [], threading.Event()
+        failure = {"ok": False, "error": "boom", "route": "fast", "actions": [], "executed": 0}
+        self._launch_first_task(failure, release_task, started, calls)
+        self._start_late_followup("第二句", release_asr)
+
+        release_task.set()
+        self.assertTrue(self._wait_for(lambda: not api.state.get("busy")
+                                       and api._last_task_outcome is not None))
+        self.assertEqual(api.state["phase"], "error")
+        self.assertEqual(calls, ["第一句"])
+        original_result = api.state.get("result")
+        original_status = api.state["status"]
+        self.assertIn("boom", original_status)
+        release_asr.set()
+        self.assertTrue(self._wait_for(lambda: not api._voice_followup_mode
+                                       and not api.state.get("voice_busy")))
+        time.sleep(0.35)
+        self.assertEqual(calls, ["第一句"])
+        self.assertEqual(api.state["phase"], "error")
+        self.assertIs(api.state.get("result"), original_result)
+        self.assertIn("boom", api.state["status"])
+        self.assertIn("下一句未执行", api.state["status"])
+        self.assertIn(original_status, api.state["status"])
+
+    def test_unattributable_late_transcript_is_not_executed(self):
+        api = self.api
+        release_task, release_asr = threading.Event(), threading.Event()
+        self.addCleanup(release_task.set)
+        self.addCleanup(release_asr.set)
+        calls, started = [], threading.Event()
+        self._launch_first_task(self._task_ok("第一句"), release_task, started, calls)
+        self._start_late_followup("第二句", release_asr)
+
+        release_task.set()
+        self.assertTrue(self._wait_for(lambda: not api.state.get("busy")
+                                       and api._last_task_outcome is not None))
+        with api.lock:
+            api._voice_followup_task_id = 99999
+        release_asr.set()
+        self.assertTrue(self._wait_for(lambda: not api._voice_followup_mode
+                                       and not api.state.get("voice_busy")))
+        time.sleep(0.35)
+        self.assertEqual(calls, ["第一句"])
+        self.assertIsNone(api._voice_queue)
+        self.assertIn("无法确认所属任务", api.state["status"])
+
+    def test_task_finishes_before_late_asr_error_keeps_error_and_skips_next(self):
+        api = self.api
+        release_task, release_asr = threading.Event(), threading.Event()
+        self.addCleanup(release_task.set)
+        self.addCleanup(release_asr.set)
+        calls, started = [], threading.Event()
+        failure = {"ok": False, "error": "boom", "route": "fast", "actions": [], "executed": 0}
+        self._launch_first_task(failure, release_task, started, calls)
+        self._start_late_followup("第二句", release_asr,
+                                  asr_error=model_client.VoiceUnavailable("asr boom"))
+
+        release_task.set()
+        self.assertTrue(self._wait_for(lambda: not api.state.get("busy")
+                                       and api._last_task_outcome is not None))
+        original_result = api.state.get("result")
+        release_asr.set()
+        self.assertTrue(self._wait_for(lambda: not api._voice_followup_mode
+                                       and not api.state.get("voice_busy")))
+        time.sleep(0.35)
+        self.assertEqual(calls, ["第一句"])
+        self.assertEqual(api.state["phase"], "error")
+        self.assertIs(api.state.get("result"), original_result)
+        self.assertIn("boom", api.state["status"])
+        self.assertIn("下一句未执行", api.state["status"])
 
 
 if __name__ == "__main__":
