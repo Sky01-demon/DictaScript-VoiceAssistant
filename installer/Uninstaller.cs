@@ -5,7 +5,9 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("DictaScript VoiceAssistant Uninstaller")]
 [assembly: System.Reflection.AssemblyProduct("DictaScript VoiceAssistant")]
 [assembly: System.Reflection.AssemblyCompany("DictaScript Contributors")]
-[assembly: System.Reflection.AssemblyVersion("1.0.5.0")]
+[assembly: System.Reflection.AssemblyVersion(DictaScriptInstaller.BuildVersion.AssemblyVersion)]
+[assembly: System.Reflection.AssemblyFileVersion(DictaScriptInstaller.BuildVersion.AssemblyVersion)]
+[assembly: System.Reflection.AssemblyInformationalVersion(DictaScriptInstaller.BuildVersion.Version)]
 
 namespace DictaScriptInstaller
 {
