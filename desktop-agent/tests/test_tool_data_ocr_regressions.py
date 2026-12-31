@@ -8,11 +8,13 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "desktop-agent"))
 
 import hashlib  # noqa: E402
+import agent_tools  # noqa: E402
 import tools_data  # noqa: E402
 from tool_registry import ToolContext, ToolRegistry, ToolSpec  # noqa: E402
 
@@ -191,6 +193,35 @@ class ToolsDataOCRTests(unittest.TestCase):
         self.assertTrue(r["ok"] and r["verified"], r)
         text = out_p.read_text(encoding="utf-8-sig")
         self.assertEqual(text.splitlines(), ["name", "alpha", "beta"])
+
+
+class OcrVerifierOCRTests(unittest.TestCase):
+    def test_ocr_find_verify_rejects_nonmatching_nonempty_words(self):
+        args = {"query": "确定"}
+        env = {"data": {"found": True, "matches": [{"text": "确定", "rect": [0, 0, 60, 20]}]}}
+        ctx = ToolContext()
+        with patch.object(agent_tools.ImageGrab, "grab", return_value=object()), \
+             patch.object(agent_tools.local_ocr, "ocr_words", return_value=[{"text": "取消"}, {"text": "关闭"}]):
+            bad = agent_tools._ocr_find_verify(args, env, ctx)
+        self.assertFalse(bad["verified"], f"nonmatching words must not verify OCR find: {bad}")
+
+        with patch.object(agent_tools.ImageGrab, "grab", return_value=object()), \
+             patch.object(agent_tools.local_ocr, "ocr_words", return_value=[{"text": "确 定"}]):
+            good = agent_tools._ocr_find_verify(args, env, ctx)
+        self.assertTrue(good["verified"], good)
+
+    def test_ocr_read_verify_rejects_unrelated_first_line_words(self):
+        env = {"data": {"line_count": 1, "lines": [{"text": "你好世界", "rect": [0, 0, 100, 20]}]}}
+        ctx = ToolContext()
+        with patch.object(agent_tools.ImageGrab, "grab", return_value=object()), \
+             patch.object(agent_tools.local_ocr, "ocr_words", return_value=[{"text": "完全不同"}]):
+            bad = agent_tools._ocr_read_verify({}, env, ctx)
+        self.assertFalse(bad["verified"], f"unrelated words must not pass OCR line spot check: {bad}")
+
+        with patch.object(agent_tools.ImageGrab, "grab", return_value=object()), \
+             patch.object(agent_tools.local_ocr, "ocr_words", return_value=[{"text": "你好世界"}]):
+            good = agent_tools._ocr_read_verify({}, env, ctx)
+        self.assertTrue(good["verified"], good)
 
 
 if __name__ == "__main__":

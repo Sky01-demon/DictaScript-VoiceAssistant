@@ -59,7 +59,7 @@ def _ocr_read_verify(args: dict[str, Any], env: dict[str, Any], vctx: ToolContex
             words = local_ocr.ocr_words(crop, should_stop=vctx.cancelled)
             joined = "".join(w["text"] for w in words)
             head = "".join(ch for ch in sample["text"][:6] if not ch.isspace())
-            ok = not head or head[:3] in joined or len(words) > 0
+            ok = bool(head) and head[:3] in joined
             return {"verified": bool(ok), "detail": "首行区域复扫一致" if ok else "首行区域复扫未发现文字"}
         except Exception as exc:
             return {"verified": False, "detail": f"复扫异常 {type(exc).__name__}"}
@@ -85,8 +85,10 @@ def _ocr_find_verify(args: dict[str, Any], env: dict[str, Any], vctx: ToolContex
         try:
             crop = ImageGrab.grab(bbox=tuple(int(v) for v in r))
             words = local_ocr.ocr_words(crop, should_stop=vctx.cancelled)
-            ok = len(words) > 0
-            return {"verified": ok, "detail": f"首个匹配位置复扫到 {len(words)} 个词" if ok else "首个匹配位置复扫无文字"}
+            q = "".join(ch for ch in str(args.get("query") or "") if not ch.isspace()).lower()
+            joined = "".join(ch for w in words for ch in str(w.get("text") or "") if not ch.isspace()).lower()
+            ok = bool(q) and q in joined
+            return {"verified": ok, "detail": f"首个匹配位置复扫文本一致（{len(words)} 个词）" if ok else f"首个匹配位置复扫未匹配目标文字（识别到 {len(words)} 个词）"}
         except Exception as exc:
             return {"verified": False, "detail": f"位置复核异常 {type(exc).__name__}"}
     return {"verified": True, "detail": "确认未找到该文字", "checks": [{"name": "no_match", "ok": True}]}
