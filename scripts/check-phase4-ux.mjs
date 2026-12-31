@@ -333,6 +333,62 @@ await test('history button, ArrowUp/Down, click-to-fill and Enter submit use rea
   await shot('p4-02-history');
 });
 
+await test('history separates finished-unverified from pending and refreshes the same entry', async () => {
+  const now = Date.now() / 1000;
+  const rows = [
+    { id: 'p1', ts: now, instruction: '正在执行的指令', reply: '', ok: null, pending: true },
+    { id: 'u1', ts: now - 1, instruction: '已结束但结果未核实的指令', reply: '已派发 · 目标结果未核实', ok: null, pending: false },
+    { id: 's1', ts: now - 2, instruction: '成功的指令', reply: '完成', ok: true, pending: false },
+    { id: 'f1', ts: now - 3, instruction: '失败的指令', reply: '失败', ok: false, pending: false },
+  ];
+  await set({ history: rows });
+  await page.waitForFunction(expected => window.__agentTest.historyItems().join('|') === expected,
+    rows.map(r => r.instruction).join('|'));
+  await el('historyBtn').click();
+  await page.waitForFunction(() => document.querySelectorAll('#historyList .history-item').length === 4);
+
+  const items = page.locator('#historyList .history-item');
+  const classes = await items.evaluateAll(els => els.map(e => e.className));
+  assert.match(classes[0], /\bpending\b/);
+  assert.match(classes[1], /\bunverified\b/);
+  assert.doesNotMatch(classes[1], /\bpending\b/);
+  assert.match(classes[2], /\bok\b/);
+  assert.match(classes[3], /\bfail\b/);
+  assert.deepEqual(await page.locator('#historyList .history-mark').allTextContents(), ['…', '?', '✓', '✕']);
+  assert.deepEqual(await page.evaluate(() => window.__agentTest.historyStates().map(x => [x.state, x.mark, x.label])),
+    [['pending', '…', '执行中'], ['unverified', '?', '结果未核实'], ['ok', '✓', '成功'], ['fail', '✕', '失败']]);
+  assert.equal(await items.nth(1).getAttribute('aria-label'), '结果未核实：已结束但结果未核实的指令');
+  assert.equal(await page.getByRole('option', { name: '结果未核实：已结束但结果未核实的指令' }).count(), 1);
+  const markColors = await page.locator('#historyList .history-mark').evaluateAll(els => els.map(e => getComputedStyle(e).color));
+  assert.notEqual(markColors[1], markColors[0], 'unverified mark must be visually distinct from pending');
+  await shot('p4-02b-history-states');
+
+  // Clicking a history row still only fills the instruction draft.
+  await items.nth(1).click();
+  assert.equal(await el('cmdInput').inputValue(), '已结束但结果未核实的指令');
+  assert.ok(await el('historyPopover').isHidden());
+  assert.deepEqual(await calls('submit'), []);
+  assert.deepEqual(await calls('send_review'), []);
+
+  // The same row can finish without a verified outcome on a later poll.
+  await el('cmdInput').fill('');
+  await el('historyBtn').click();
+  await page.waitForFunction(() => document.querySelectorAll('#historyList .history-item').length === 4);
+  const finished = rows.map((r, i) => i === 0
+    ? { ...r, pending: false, ok: null, reply: '已派发 · 目标结果未核实' } : r);
+  await set({ history: finished }, 600);
+  await page.waitForFunction(() => {
+    const first = document.querySelector('#historyList .history-item');
+    return first && first.classList.contains('unverified') && !first.classList.contains('pending') &&
+      first.querySelector('.history-mark')?.textContent === '?';
+  });
+  assert.equal(await page.locator('#historyList .history-item').first().getAttribute('aria-label'),
+    '结果未核实：正在执行的指令');
+  assert.equal(await page.locator('#historyList .history-item').nth(1).getAttribute('aria-label'),
+    '结果未核实：已结束但结果未核实的指令');
+  await shot('p4-02c-history-transition');
+});
+
 await test('Ctrl+K focuses the command input, closes settings and works in compact mode', async () => {
   await page.evaluate(() => document.activeElement?.blur());
   await page.keyboard.press('Control+K');

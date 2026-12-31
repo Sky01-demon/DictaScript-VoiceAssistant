@@ -457,6 +457,7 @@ class MicRecorder:
                 raise VoiceRecordError("录音没有保存成功（未找到 WAV 文件）")
             self._auto_reason = auto_reason
             self._info = {"path": str(path), "duration_sec": round(duration, 2),
+                          "max_seconds": round(self.max_seconds, 2),
                           "bytes": path.stat().st_size,
                           "auto_stop": auto_reason in ("endpoint", "max"),
                           "truncated": auto_reason == 'max',

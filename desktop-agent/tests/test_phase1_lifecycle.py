@@ -210,11 +210,13 @@ class Lifecycle(unittest.TestCase):
             self.assertTrue(api.pick_wav()['ok'])
             self.assertTrue(worker.call_args.kwargs['kwargs']['review_only'])
             self.assertFalse(worker.call_args.kwargs['kwargs']['owned'])
+            self.assertNotIn('truncated_seconds', worker.call_args.kwargs['kwargs'])
             api.state.update(voice_busy=False, voice_recording=True)
             api._recorder = Mock()
             api._recorder.stop.return_value = {'path': str(wav), 'duration_sec': 20, 'truncated': True}
             self.assertTrue(api.voice_stop()['ok'])
             self.assertTrue(worker.call_args.kwargs['kwargs']['review_only'])
+            self.assertEqual(worker.call_args.kwargs['kwargs']['truncated_seconds'], 20.0)
 
     def test_barge_in_interrupts_speech_then_opens_microphone(self):
         """Phase 4 barge-in: stop playback first, open the mic only after SAPI ends."""

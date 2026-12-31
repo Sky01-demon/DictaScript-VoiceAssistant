@@ -210,6 +210,96 @@ class UsabilityTests(unittest.TestCase):
         self.assertEqual(api.get_state()['voice_transcript'], '打开计算器')
         self.assertTrue(api.get_state()['voice_review'])
 
+    def test_truncated_recording_review_reports_actual_limit_and_keeps_review_guard(self):
+        api = self.api
+        api.cfg['voice']['max_record_seconds'] = 37
+        wav = self.wav('truncated-review.wav')
+        api.state.update(voice_recording=True, phase='recording')
+        rec = mock.Mock()
+        rec.stop.return_value = {'path': wav, 'duration_sec': 37.0,
+                                 'truncated': True, 'max_seconds': 37.0}
+        api._recorder = rec
+        captured = {}
+
+        def capture(*args, **kwargs):
+            captured.update(kwargs)
+            return mock.Mock()
+
+        with mock.patch.object(webui.threading, 'Thread', side_effect=capture):
+            self.assertTrue(api.voice_stop()['ok'])
+        self.assertTrue(captured['kwargs']['review_only'])
+        self.assertEqual(captured['kwargs']['truncated_seconds'], 37.0)
+
+        with mock.patch.object(model_client, 'transcribe_wav', return_value={'text': '这是一段触顶的录音'}), \
+                mock.patch.object(api, 'submit') as submit:
+            api._voice_worker(wav, 37.0, **captured['kwargs'])
+            submit.assert_not_called()
+
+        state = api.get_state()
+        self.assertTrue(state['voice_review'])
+        self.assertEqual(state['voice_transcript'], '这是一段触顶的录音')
+        self.assertEqual(state['voice_review_truncated_seconds'], 37.0)
+
+        # Review stays a barrier to ordinary input and still supports an explicit edit/send.
+        blocked = api.submit('绕过审阅直接执行')
+        self.assertFalse(blocked['ok'])
+        self.assertTrue(api.get_state()['voice_review'])
+        with mock.patch.object(api, 'submit', return_value={'ok': True}) as submit:
+            self.assertTrue(api.send_review('修改后的指令', api._voice_generation)['ok'])
+            submit.assert_called_once_with('修改后的指令')
+
+        final = api.get_state()
+        self.assertFalse(final['voice_review'])
+        self.assertIsNone(final['voice_review_truncated_seconds'])
+
+    def test_review_notice_is_absent_for_normal_silence_opt_in_and_external_wav(self):
+        api = self.api
+        api.cfg['voice']['max_record_seconds'] = 37
+
+        # A previous truncated review must not leak its notice into later reviews.
+        api.state.update(voice_busy=True, phase='thinking')
+        with mock.patch.object(model_client, 'transcribe_wav', return_value={'text': '触顶语音'}), \
+                mock.patch.object(api, 'submit') as submit:
+            api._voice_worker(self.wav('truncated-then-normal.wav'), 37.0,
+                              review_only=True, truncated_seconds=37.0)
+        submit.assert_not_called()
+        self.assertTrue(api.get_state()['voice_review'])
+        self.assertEqual(api.get_state()['voice_review_truncated_seconds'], 37.0)
+        self.assertTrue(api.discard_voice()['ok'])
+        self.assertIsNone(api.get_state()['voice_review_truncated_seconds'])
+
+        # Normal silence end with opt-in review off still auto-sends and never marks truncation.
+        api.state.update(voice_busy=True, phase='thinking')
+        with mock.patch.object(model_client, 'transcribe_wav', return_value={'text': '普通静音结束'}), \
+                mock.patch.object(api, 'submit', return_value={'ok': True}) as submit:
+            api._voice_worker(self.wav('normal-auto.wav'), 1.0)
+        submit.assert_called_once_with('普通静音结束')
+        self.assertFalse(api.get_state()['voice_review'])
+        self.assertIsNone(api.get_state()['voice_review_truncated_seconds'])
+
+        # Normal silence end with opt-in review: review is protected, notice is absent.
+        api.cfg['voice']['review_before_send'] = True
+        api.state.update(voice_busy=True, phase='thinking')
+        with mock.patch.object(model_client, 'transcribe_wav', return_value={'text': '先看文字'}), \
+                mock.patch.object(api, 'submit') as submit:
+            api._voice_worker(self.wav('normal-review.wav'), 1.0)
+        submit.assert_not_called()
+        state = api.get_state()
+        self.assertTrue(state['voice_review'])
+        self.assertIsNone(state['voice_review_truncated_seconds'])
+        api.discard_voice()
+
+        # Imported WAV review is also not a max-duration recording.
+        api.state.update(voice_busy=True, phase='thinking')
+        with mock.patch.object(model_client, 'transcribe_wav', return_value={'text': '外部文件'}), \
+                mock.patch.object(api, 'submit') as submit:
+            api._voice_worker(self.wav('external.wav'), 0.0, review_only=True)
+        submit.assert_not_called()
+        state = api.get_state()
+        self.assertTrue(state['voice_review'])
+        self.assertIsNone(state['voice_review_truncated_seconds'])
+        api.discard_voice()
+
     def test_failed_cloud_settings_validation_is_atomic(self):
         api = self.api
         old = dict(api.cfg['voice']['cloud'])
