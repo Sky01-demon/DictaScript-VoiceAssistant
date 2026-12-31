@@ -840,14 +840,18 @@ def _eval_node(node: ast.AST, ctx: dict) -> Any:
         return _eval_binop(node, ctx)
     if isinstance(node, ast.BoolOp):
         if isinstance(node.op, ast.And):
+            val: Any = True
             for v in node.values:
-                if not _eval_node(v, ctx):
-                    return False
-            return True
+                val = _eval_node(v, ctx)
+                if not val:
+                    return _check_size(val)
+            return _check_size(val)
+        val = False
         for v in node.values:
-            if _eval_node(v, ctx):
-                return True
-        return False
+            val = _eval_node(v, ctx)
+            if val:
+                return _check_size(val)
+        return _check_size(val)
     if isinstance(node, ast.Compare):
         return _eval_compare(node, ctx)
     if isinstance(node, ast.Call):
@@ -1682,7 +1686,7 @@ def validate_flow(flow: dict, *, registry=None) -> dict:
         # 获取工具 spec（仅查询元信息，绝不执行）
         spec = None
         tool = node.get("tool")
-        side_effect_for_err = node.get("side_effect") is True
+        side_effect_for_err = bool(node.get("side_effect", True))
         if ntype == "step" and isinstance(tool, str) and tool.strip() and registry is not None:
             try:
                 spec = registry.get(tool)
@@ -1903,7 +1907,7 @@ def validate_params(
             if pname in given and given[pname] is not None and given[pname] != "":
                 candidate = given[pname]
         else:
-            if pname in given and given[pname] is not None:
+            if pname in given:
                 candidate = given[pname]
             elif "default" in psch and psch["default"] is not None:
                 candidate = copy.deepcopy(psch["default"])

@@ -836,7 +836,9 @@ class FlowBridgeMixin:
                 else:
                     target_list.append(nn)
             elif kind == "set_param_defs":
-                pdefs = op.get("parameters") if isinstance(op.get("parameters"), dict) else {}
+                if not isinstance(op.get("parameters"), dict):
+                    return _fail("参数定义 parameters 必须是 JSON 对象。", "E_INVALID_ARGS")
+                pdefs = op.get("parameters")
                 if len(pdefs) > 64:
                     return _fail("流程参数数量不能超过 64 个。", "E_INVALID_ARGS")
                 new_props: dict[str, Any] = {}
