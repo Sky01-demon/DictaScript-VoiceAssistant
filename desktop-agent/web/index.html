@@ -1888,6 +1888,7 @@
         </div>
         <div class="net-row"><div class="model-note" id="voiceMicTestResult" role="status" aria-live="polite"></div>
           <button class="btn ghost hidden" id="voiceMicTestRetry" type="button">重试本次录音</button></div>
+        <div class="model-note" id="voiceMicTestDiagnostics" role="status" aria-live="polite" style="margin-top:4px;"></div>
       </section>
       <section id="windowPrefs">
       <div class="settings-label">浮窗和反馈</div>
@@ -2906,13 +2907,38 @@
     $('voiceMicTestRetry').classList.toggle('hidden', !S.voice_test_can_retry || vtActive);
     const vtr = S.voice_test_result;
     if (vtr) {
+      const decodeMs = (typeof vtr.decode_ms === 'number' && Number.isFinite(vtr.decode_ms) && vtr.decode_ms >= 0)
+        ? Math.round(vtr.decode_ms) : null;
       $('voiceMicTestResult').textContent = vtr.ok
-        ? ('识别文本：' + (vtr.text || '（空）') + ' · 引擎 ' + (vtr.engine || '') + ' · 模型 ' + (vtr.model || '') + ' · ' + (vtr.elapsed_ms || 0) + ' ms · 音频 ' + (vtr.duration_sec || 0) + ' s（只识别，不执行）')
+        ? ('识别文本：' + (vtr.text || '（空）') + ' · 引擎 ' + (vtr.engine || '') + ' · 模型 ' + (vtr.model || '') + ' · 识别耗时 ' + Math.round(Number(vtr.elapsed_ms) || 0) + ' ms' + (decodeMs !== null ? '（解码 ' + decodeMs + ' ms）' : '') + ' · 音频 ' + (vtr.duration_sec || 0) + ' s（只识别，不执行）')
         : ('测试失败：' + (vtr.error || '未知错误') + '（可点「重试本次录音」）');
     } else if (vtActive) {
       $('voiceMicTestResult').textContent = S.voice_test_busy ? '正在识别测试录音（只识别，不执行）…' : '正在录音…说完停顿自动结束（只识别，不执行）';
     } else {
       $('voiceMicTestResult').textContent = '';
+    }
+    const diagnosticHost = $('voiceMicTestDiagnostics');
+    if (diagnosticHost) {
+      let diagnostic = '';
+      const ep = vtr && vtr.ok && vtr.endpoint && typeof vtr.endpoint === 'object' ? vtr.endpoint : null;
+      if (ep) {
+        const reasonLabels = {endpoint: '静音断句', max: '达到最长录音', manual: '手动停止'};
+        const pathLabels = {silero: 'Silero VAD', fallback: '备用检测（WebRTC/RMS）'};
+        const parts = [];
+        if (reasonLabels[ep.stop_reason]) parts.push('停止原因：' + reasonLabels[ep.stop_reason]);
+        if (pathLabels[ep.detection_path]) parts.push('检测路径：' + pathLabels[ep.detection_path]);
+        const threshold = Number(ep.threshold_ms);
+        if (Number.isFinite(threshold) && threshold > 0) {
+          let label = '断句阈值 ' + Math.round(threshold) + ' ms';
+          if (ep.adaptive === false) label += '（固定）';
+          else if (ep.adaptive === true) label += '（自适应）';
+          parts.push(label);
+        }
+        const tail = Number(ep.tail_silence_ms);
+        if (Number.isFinite(tail) && tail >= 0) parts.push('实际尾静音 ' + Math.round(tail) + ' ms');
+        if (parts.length) diagnostic = '断句诊断：' + parts.join(' · ');
+      }
+      diagnosticHost.textContent = diagnostic;
     }
     $('voiceTtsToggle').textContent = '语音播报：' + (S.voice_tts_enabled ? '开（可点说话打断）' : '关');
     $('voiceTtsToggle').className = 'btn ' + (S.voice_tts_enabled ? 'primary' : 'ghost');

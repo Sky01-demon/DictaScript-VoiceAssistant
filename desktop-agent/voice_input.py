@@ -306,6 +306,7 @@ class MicRecorder:
         if self._started_evt is None or self._stop_evt is None or self._done_evt is None:
             raise VoiceRecordError('录音会话尚未初始化。')
         auto_reason = ""
+        endpoint_event = None
         vad = None
         vad_model = None
         vad_model_path = ""
@@ -398,6 +399,7 @@ class MicRecorder:
                                         self._phase = "speaking"
                                     elif et == "end":
                                         auto_reason = "endpoint" if ev.get("reason") == "silence" else "max"
+                                        endpoint_event = ev
                                         self._phase = "finishing"
                                         done = True
                                     elif et == "timeout":
@@ -419,6 +421,11 @@ class MicRecorder:
                                 ev = detector.feed(vad_pcm) if detector is not None else None
                                 if ev:
                                     auto_reason = ev
+                                    endpoint_event = {
+                                        "reason": ev,
+                                        "silence_ms_seen": round(detector.silence_ms_seen),
+                                        "threshold_ms": int(detector.last_threshold_ms),
+                                    }
                                     self._phase = "finishing"
                                     break
                                 if detector is not None and detector.speech_started:
@@ -463,6 +470,24 @@ class MicRecorder:
             if not path.is_file():
                 raise VoiceRecordError("录音没有保存成功（未找到 WAV 文件）")
             self._auto_reason = auto_reason
+            stop_reason = ("endpoint" if auto_reason == "endpoint"
+                           else "max" if auto_reason == "max" else "manual")
+            detection_path = ("silero" if vad is not None else "fallback" if detector is not None
+                              else "none")
+            endpoint_diag = {"stop_reason": stop_reason}
+            if detection_path != "none":
+                endpoint_diag["detection_path"] = detection_path
+            if stop_reason == "endpoint" and isinstance(endpoint_event, dict):
+                try:
+                    threshold_ms = int(round(float(endpoint_event.get("threshold_ms"))))
+                    tail_ms = int(round(float(endpoint_event.get("silence_ms_seen"))))
+                except (TypeError, ValueError):
+                    threshold_ms = tail_ms = None
+                if threshold_ms is not None and threshold_ms > 0:
+                    endpoint_diag["threshold_ms"] = threshold_ms
+                    endpoint_diag["adaptive"] = bool(self.endpoint_adaptive)
+                if tail_ms is not None and tail_ms >= 0:
+                    endpoint_diag["tail_silence_ms"] = tail_ms
             self._info = {"path": str(path), "duration_sec": round(duration, 2),
                           "max_seconds": round(self.max_seconds, 2),
                           "bytes": path.stat().st_size,
@@ -474,7 +499,8 @@ class MicRecorder:
                           "input_hostapi": self._input_info.get("hostapi", ""),
                           "input_rate": native_rate, "output_rate": self.sample_rate,
                           "resample_method": rinfo.get("method"),
-                          "gain": rinfo.get("gain")}
+                          "gain": rinfo.get("gain"),
+                          "endpoint": endpoint_diag}
             self._phase = "finishing"
         except BaseException as exc:  # noqa: BLE001
             # Even on timeout/error paths (where no WAV is written) the watcher
