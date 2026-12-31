@@ -2118,7 +2118,7 @@
   let pendingPrefs = false, lastGrantSig = '', uiErrorTimer = null;
   let grantPending = false, grantNext = null, lastSettingsSig = '';
   let historyOpen = false, historyIdx = -1, historyDraft = '';
-  let themePending = false, subtitlePending = false, previewOpen = false, previewTrigger = null;
+  let themePending = false, subtitlePending = false, previewOpen = false, previewPending = false, previewSeq = 0, previewTrigger = null;
   let lastActivitySig = '';
   const edited = new Set();
   // Reuse the same five real amplitude samples when the view changes. Idle is
@@ -2357,7 +2357,7 @@
     document.body.classList.toggle('miniBody', mini);
     $('panel').classList.toggle('unfold', restoring);
     if ((mini || on || settingsOpen) && historyOpen) closeHistory();
-    if ((mini || on) && previewOpen) closeFilePreview();
+    if ((mini || on) && (previewOpen || previewPending)) closeFilePreview();
     if (S) renderSignal(S, false);
   }
 
@@ -3455,6 +3455,8 @@
     const foot = $('filePreviewFoot');
     if (foot) foot.replaceChildren();
     previewOpen = false;
+    previewPending = false;
+    previewSeq += 1;
     if (previewTrigger && document.contains(previewTrigger)) {
       try { previewTrigger.focus({ preventScroll: true }); } catch (e) {}
     }
@@ -3529,11 +3531,17 @@
     if (!a || !path) return;
     if (!a.preview_file) { showError('当前版本不支持文件预览'); return; }
     closeHistory();
+    const req = ++previewSeq;
+    previewPending = true;
     try {
       const r = await a.preview_file(path);
+      if (req !== previewSeq) return;
+      previewPending = false;
       if (!r?.ok) { showError(r?.error || '无法预览该文件'); return; }
       renderFilePreview(r);
     } catch (e) {
+      if (req !== previewSeq) return;
+      previewPending = false;
       showError('预览请求失败：' + (e?.message || '请重试'));
     }
   }
@@ -4281,6 +4289,7 @@
     clearProfileSecret();
     resetLibrary();
     stopFlowPolling();
+    if (typeof flowUi !== 'undefined') ++flowUi.detailRev;
     if (!keepFlowDebug && typeof flowUi !== 'undefined') {
       flowUi.debugSession = false;
       flowUi.reopenAfterConfirm = false;
@@ -5147,7 +5156,8 @@
         // below; keep a delayed idempotent fallback in case click was not
         // dispatched (setMini guards changingMini and miniMode internally).
         if (!cancelled && e?.type === 'pointerup') {
-          setTimeout(() => { if (g === lastDragGen && miniMode && !changingMini) void setMini(false); }, 60);
+          const ve = viewEpoch;
+          setTimeout(() => { if (g === lastDragGen && viewEpoch === ve && miniMode && !changingMini && !changingCompact) void setMini(false); }, 60);
         }
       }
     }
@@ -5210,7 +5220,7 @@
       return;
     }
     if (e.key === 'Escape') {
-      if (previewOpen) { e.preventDefault(); closeFilePreview(); return; }
+      if (previewOpen || previewPending) { e.preventDefault(); closeFilePreview(); return; }
       if (historyOpen) { e.preventDefault(); closeHistory(); return; }
       if (settingsOpen) { e.preventDefault(); closeSettings(); return; }
       if (confirming || pendingAction || (displayedPlan?.review_id && decidedReview === displayedPlan.review_id)) { e.preventDefault(); void stopNow(); return; }
@@ -5291,7 +5301,7 @@
     activeTab: 'run', reviewId: '', reviewFlowId: '', reviewParams: null,
     debugTimer: 0, debugSession: false, reopenAfterConfirm: false, reopenKeepDetail: false, activeRunId: '',
     runFromFlowCenter: false, reopenAfterRun: false,
-    idleTicks: 0, healLoaded: false, listRev: 0, detailRev: 0, journal: [],
+    idleTicks: 0, healLoaded: false, listRev: 0, detailRev: 0, runDetailRev: 0, debugStateInFlight: false, journal: [],
     breakpointIds: new Set(), nodeById: new Map(), editorNodeId: '', paramFormKey: '',
     pendingDelNodeId: '', paramRows: [], deleteArmed: false, lastTplType: '',
   };
@@ -5587,6 +5597,8 @@
   }
 
   function closeFlowDetail() {
+    flowUi.detailRev += 1;
+    flowUi.runDetailRev += 1;
     flowUi.selectedId = '';
     flowUi.flow = null;
     flowUi.reviewId = '';
@@ -5830,10 +5842,13 @@
   }
 
   async function refreshDebugState() {
-    if (!settingsOpen || settingsPage !== 'flowCenter') return;
+    if (!settingsOpen || settingsPage !== 'flowCenter' || flowUi.debugStateInFlight) return;
+    const fid = flowUi.selectedId || '', runId = flowUi.activeRunId || '', rev = flowUi.detailRev;
+    flowUi.debugStateInFlight = true;
     try {
-      const r = await fcCall('flow_debug_state', flowUi.selectedId || '', flowUi.activeRunId || '');
+      const r = await fcCall('flow_debug_state', fid, runId);
       if (!r?.ok) return;
+      if (!settingsOpen || settingsPage !== 'flowCenter' || flowUi.selectedId !== fid || flowUi.activeRunId !== runId || flowUi.detailRev !== rev) return;
       const ctrl = r.controller || {};
       const parts = [`调试状态：${ctrl.status || (r.active ? 'running' : 'idle')}`];
       if (ctrl.waiting_node_id) parts.push(`停在节点：${ctrl.waiting_node_name || ctrl.waiting_node_id}（${ctrl.waiting_node_id}）`);
@@ -5873,14 +5888,16 @@
         flowUi.idleTicks = 0;
       }
     } catch (_) { /* transient state during shutdown */ }
+    finally { flowUi.debugStateInFlight = false; }
   }
 
   async function refreshDetailStatsAndList() {
     await loadFlowList(true);
-    if (!flowUi.selectedId || !flowUi.flow) return;
+    const fid = flowUi.selectedId, rev = flowUi.detailRev;
+    if (!fid || !flowUi.flow) return;
     try {
-      const r = await fcCall('flow_get', flowUi.selectedId, null);
-      if (r?.ok && flowUi.selectedId) {
+      const r = await fcCall('flow_get', fid, null);
+      if (r?.ok && flowUi.selectedId === fid && flowUi.detailRev === rev) {
         flowUi.flow = r.flow;
         flowUi.stats = r.stats || {};
         renderFlowDetailHeader();
@@ -6239,9 +6256,11 @@
   // ------------------------------ Runs history ------------------------------
   async function loadFlowRuns() {
     if (!flowUi.selectedId) return;
+    const fid = flowUi.selectedId, rev = flowUi.detailRev;
     const status = $('flowRunsFilter').value || null;
     try {
-      const r = await fcCall('flow_runs', flowUi.selectedId, 60, 0, status);
+      const r = await fcCall('flow_runs', fid, 60, 0, status);
+      if (fid !== flowUi.selectedId || rev !== flowUi.detailRev) return;
       if (!r?.ok) { fcMsg(fcFailText(r, '读取运行历史失败'), true); return; }
       if (r.stats) {
         flowUi.stats = r.stats;
@@ -6269,13 +6288,15 @@
         card.append(btn);
         list.append(card);
       }
-    } catch (e) { fcErr(e); }
+    } catch (e) { if (fid === flowUi.selectedId && rev === flowUi.detailRev) fcErr(e); }
   }
 
   async function openRunDetail(runId) {
     if (!flowUi.selectedId || !runId) return;
+    const fid = flowUi.selectedId, rev = flowUi.detailRev, req = ++flowUi.runDetailRev;
     try {
-      const r = await fcCall('flow_run_detail', flowUi.selectedId, runId);
+      const r = await fcCall('flow_run_detail', fid, runId);
+      if (req !== flowUi.runDetailRev || fid !== flowUi.selectedId || rev !== flowUi.detailRev) return;
       if (!r?.ok || !r.run) { fcMsg(fcFailText(r, '读取运行详情失败'), true); return; }
       const rec = r.run;
       $('flowRunDetailBox').classList.remove('hidden');
@@ -6293,7 +6314,7 @@
       }
       const heals = Array.isArray(rec.healing_events) ? rec.healing_events : [];
       $('flowRunHealLog').textContent = heals.length ? `本次运行发生 ${heals.length} 次自愈事件（详见「版本与自愈」页的建议列表）。` : '';
-    } catch (e) { fcErr(e); }
+    } catch (e) { if (req === flowUi.runDetailRev && fid === flowUi.selectedId && rev === flowUi.detailRev) fcErr(e); }
   }
 
   // ------------------------------ Versions & healing suggestions ------------------------------
@@ -6305,8 +6326,10 @@
 
   async function loadFlowVersions() {
     if (!flowUi.selectedId) return;
+    const fid = flowUi.selectedId, rev = flowUi.detailRev;
     try {
-      const r = await fcCall('flow_versions', flowUi.selectedId);
+      const r = await fcCall('flow_versions', fid);
+      if (fid !== flowUi.selectedId || rev !== flowUi.detailRev) return;
       if (!r?.ok) { fcMsg(fcFailText(r, '读取版本历史失败'), true); return; }
       const vers = parseVersionsList(r);
       const list = $('flowVersionsList');
@@ -6341,28 +6364,32 @@
         const minV = Math.min(...nums);
         diffSel.value = String(minV);
       }
-    } catch (e) { fcErr(e); }
+    } catch (e) { if (fid === flowUi.selectedId && rev === flowUi.detailRev) fcErr(e); }
   }
 
   async function compareFlowVersions() {
     if (!flowUi.selectedId) return;
+    const fid = flowUi.selectedId, rev = flowUi.detailRev;
     const fromV = Number($('flowDiffFrom').value || 1);
     const toV = Number(flowUi.flow?.version || fromV);
     try {
-      const r = await fcCall('flow_version_detail', flowUi.selectedId, toV, fromV);
+      const r = await fcCall('flow_version_detail', fid, toV, fromV);
+      if (fid !== flowUi.selectedId || rev !== flowUi.detailRev) return;
       if (!r?.ok) { fcMsg(fcFailText(r, '版本对比失败'), true); return; }
       const diff = r.diff;
       const pre = $('flowDiffResult');
       pre.classList.remove('hidden');
       if (!diff) { pre.textContent = '未返回差异数据（两个版本号可能相同）。'; return; }
       pre.textContent = `v${fromV} → v${toV} 差异摘要：\n` + (diff.summary && typeof diff.summary === 'string' ? diff.summary + '\n\n' : '') + JSON.stringify(diff, null, 2).slice(0, 3500);
-    } catch (e) { fcErr(e); }
+    } catch (e) { if (fid === flowUi.selectedId && rev === flowUi.detailRev) fcErr(e); }
   }
 
   async function loadHealSuggestions() {
     if (!flowUi.selectedId) return;
+    const fid = flowUi.selectedId, rev = flowUi.detailRev;
     try {
-      const r = await fcCall('flow_healing_suggestions', flowUi.selectedId, null);
+      const r = await fcCall('flow_healing_suggestions', fid, null);
+      if (fid !== flowUi.selectedId || rev !== flowUi.detailRev) return;
       const list = $('flowHealList');
       list.replaceChildren();
       if (!r?.ok) { list.append(fcEl('div', fcFailText(r, '读取自愈建议失败'), 'fc-muted')); return; }
@@ -6393,7 +6420,7 @@
         card.append(btn);
         list.append(card);
       }
-    } catch (e) { fcErr(e); }
+    } catch (e) { if (fid === flowUi.selectedId && rev === flowUi.detailRev) fcErr(e); }
   }
 
   // ------------------------------ Export / Import / Schedules ------------------------------
@@ -6519,8 +6546,10 @@
 
   async function loadFlowSchedules() {
     if (!flowUi.selectedId) return;
+    const fid = flowUi.selectedId, rev = flowUi.detailRev;
     try {
-      const r = await fcCall('flow_schedules', flowUi.selectedId);
+      const r = await fcCall('flow_schedules', fid);
+      if (fid !== flowUi.selectedId || rev !== flowUi.detailRev) return;
       const box = $('flowScheduleList');
       box.replaceChildren();
       if (!r?.ok) { box.append(fcEl('div', fcFailText(r, '读取定时计划失败'), 'fc-muted')); return; }
@@ -6550,7 +6579,7 @@
         card.append(head, meta, row);
         box.append(card);
       }
-    } catch (e) { fcErr(e); }
+    } catch (e) { if (fid === flowUi.selectedId && rev === flowUi.detailRev) fcErr(e); }
   }
 
   // ------------------------------ Event bindings ------------------------------

@@ -475,6 +475,37 @@ try {
     assert.deepEqual(await page.evaluate(()=>window.testCalls.filter(([k])=>['voice_start','voice_stop','stop','submit'].includes(k))),[]);
     await page.setViewportSize({width:632,height:440});
   });
+  await test('mini pointerup fallback still expands without click but never closes a re-entered mini view',async()=>{
+    await page.setViewportSize({width:632,height:440});
+    await el('modeContinuousBtn').click();
+    await page.waitForFunction(()=>window.testState.voice_recording);
+    await el('miniBtn').click();
+    await page.waitForFunction(()=>window.testState.mini);
+    await el('miniView').waitFor();
+    await page.evaluate(()=>{ window.testCalls.length = 0; });
+    await el('miniView').dispatchEvent('pointerdown',{button:0,pointerId:91,clientX:28,clientY:28,bubbles:true});
+    await el('miniView').dispatchEvent('pointerup',{button:0,pointerId:91,clientX:28,clientY:28,bubbles:true});
+    await page.waitForFunction(()=>!window.testState.mini,null,{timeout:2000});
+    await page.waitForTimeout(120);
+    assert.deepEqual(await page.evaluate(()=>window.testCalls.filter(([k])=>k==='set_mini')),[['set_mini',false]]);
+    await el('collapseBtn').click();
+    await page.waitForFunction(()=>window.testState.compact);
+    await el('compactMiniBtn').click();
+    await page.waitForFunction(()=>window.testState.mini);
+    await el('miniView').waitFor();
+    await page.evaluate(()=>{ window.testCalls.length = 0; });
+    await page.evaluate(()=>new Promise(resolve=>{
+      const mv=document.querySelector('#miniView');
+      mv.dispatchEvent(new PointerEvent('pointerdown',{button:0,pointerId:92,clientX:28,clientY:28,bubbles:true}));
+      mv.dispatchEvent(new PointerEvent('pointerup',{button:0,pointerId:92,clientX:28,clientY:28,bubbles:true}));
+      mv.dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1}));
+      setTimeout(()=>{ document.querySelector('#compactMiniBtn').click(); setTimeout(resolve,160); },20);
+    }));
+    assert.equal(await page.evaluate(()=>window.testState.mini),true);
+    assert.ok(await el('miniView').isVisible());
+    assert.deepEqual(await page.evaluate(()=>window.testCalls.filter(([k])=>k==='set_mini')),[['set_mini',false],['set_mini',true]]);
+    await page.setViewportSize({width:632,height:440});
+  });
   await test('dialog reply stays readable while re-listening; details expand only on demand',async()=>{
     await set({continuous:true,mode:'continuous',voice_recording:true,phase:'recording',voice_generation:8,
       voice_transcript:'把这份报告保存到桌面',mic_level:.44,vad_phase:'speaking',
