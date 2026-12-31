@@ -6,12 +6,16 @@ cd "$ROOT"
 
 PYTHON_BIN="${PYTHON_BIN:-}"
 if [[ -z "$PYTHON_BIN" ]]; then
-  for cand in "$ROOT/.venv/bin/python" "/Users/ssd/.local/bin/python3.12" "$(command -v python3.12 || true)" "$(command -v python3 || true)"; do
+  for cand in "$ROOT/.venv/bin/python" "$(command -v python3.12 || true)" "$(command -v python3 || true)"; do
     if [[ -n "$cand" && -x "$cand" ]]; then
       PYTHON_BIN="$cand"
       break
     fi
   done
+fi
+if [[ -z "$PYTHON_BIN" ]]; then
+  echo "ERROR: no python3.12 / python3 found; set PYTHON_BIN=/path/to/python3.12" >&2
+  exit 1
 fi
 
 if [[ ! -d "$ROOT/.venv" ]]; then
@@ -27,21 +31,39 @@ VENV_PY="$ROOT/.venv/bin/python"
 if [[ "${SKIP_INSTALL:-0}" != "1" ]]; then
   echo "==> Installing macOS dependencies"
   if command -v uv >/dev/null 2>&1; then
-    uv pip install --python "$VENV_PY" -r "$ROOT/requirements-macos.txt"
+    uv pip install --python "$VENV_PY" --require-hashes -r "$ROOT/requirements-macos.txt"
   else
-    "$VENV_PY" -m pip install -r "$ROOT/requirements-macos.txt"
+    "$VENV_PY" -m pip install --require-hashes -r "$ROOT/requirements-macos.txt"
   fi
 fi
 
 echo "==> Bytecode compilation check"
 "$VENV_PY" -m compileall -q desktop-agent src-python
 
-echo "==> Running macOS compatibility tests"
+echo "==> Running macOS compatibility + tool registry tests"
 PYTHONPATH="$ROOT/desktop-agent:$ROOT/src-python" DICTASCRIPT_KEYCHAIN_BACKEND=memory \
-  "$VENV_PY" -m pytest desktop-agent/tests/test_macos_compat.py -q
+  "$VENV_PY" -m pytest desktop-agent/tests/test_macos_compat.py desktop-agent/tests/test_macos_tool_registry.py -q
+
+echo "==> Verifying offline model SHA-256 hashes (all 3 files)"
+"$VENV_PY" - "$ROOT" <<'PYEOF'
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root / "scripts"))
+import download_models as dm
+out_dir = root / "models" / "sensevoice-int8"
+for name, expected in dm.EXPECTED_SHA256.items():
+    f = out_dir / name
+    if not f.is_file() or f.stat().st_size == 0:
+        raise SystemExit(f"ERROR: missing or empty model file: {f}")
+    got = dm.sha256_file(f)
+    if got != expected:
+        raise SystemExit(f"ERROR: SHA-256 mismatch for {name}: got {got[:16]}... expected {expected[:16]}...")
+    print(f"  [ok] {name}: {f.stat().st_size:,} bytes")
+PYEOF
 
 MODEL_DATA_ARGS=()
-if [ -f "$ROOT/models/sensevoice-int8/model.int8.onnx" ] && [ -f "$ROOT/models/sensevoice-int8/tokens.txt" ]; then
+if [ -f "$ROOT/models/sensevoice-int8/model.int8.onnx" ] && [ -f "$ROOT/models/sensevoice-int8/tokens.txt" ] && [ -f "$ROOT/models/sensevoice-int8/silero_vad.onnx" ]; then
   echo "==> Bundling local offline SenseVoice + Silero VAD models into .app"
   MODEL_DATA_ARGS+=(--add-data "$ROOT/models/sensevoice-int8:models/sensevoice-int8")
 fi
@@ -109,6 +131,6 @@ done
 [ -f "$ROOT/third-party-models/README.md" ] && cp "$ROOT/third-party-models/README.md" "$LIC_DIR/third-party-models-README.md"
 
 echo "==> Re-signing bundle (ad-hoc)"
-codesign --force --deep --sign - "$ROOT/dist/DictaScript.app"
+/usr/bin/codesign --force --deep --sign - "$ROOT/dist/DictaScript.app"
 
 echo "==> Built: $ROOT/dist/DictaScript.app"

@@ -25,16 +25,20 @@
 
 macOS 分支（`feat/macos-support`）的凭据与完整性保护不使用 Windows DPAPI，改为：
 
-- **Keychain 主密钥**：`security` 的 `find-generic-password` 仅在返回 44（item not found）时
-  才创建新主密钥；其他失败（钥匙串锁定、用户拒绝）或内容无效时**直接报错**，不覆盖既有条目。
-  主密钥通过 stdin 传入，不出现在命令行参数里。
-- **模型下载**：SHA-256 校验默认 fail-closed，不匹配即报错（无 `--strict-sha` 也可）。
-- **文件路径**：Office 写入受保护根目录限制（`/System`、`/Library`、`/Applications`、
-  `/private/etc`、`/Users/…/.Trash`、`~/Library/Keychains`、`~/Library/LaunchAgents`）。
+- **Keychain 主密钥**：通过 Security.framework（`SecItemCopyMatching` / `SecItemAdd`）读写，
+  不启动子进程、不经过 TTY/stdin；仅在条目确实不存在（`item not found`）时才创建新主密钥，
+  写入后立即回读比对，不一致则删除并报错。其他失败（钥匙串锁定、用户拒绝）或内容无效时
+  **直接报错**，不覆盖既有条目。
+- **模型下载**：SHA-256 校验默认 fail-closed；空文件/缺失文件同样失败，哈希不匹配即报错
+  （`--strict-sha` 仅为兼容保留）。
+- **文件路径**：Office 写入受保护根目录限制（`/System`、`/Library`、`/Applications`、`/usr`、
+  `/bin`、`/sbin`、`/etc`、`/private/etc`、`/var/db`、`/private/var/db`、`~/.Trash`、
+  `~/Library/Keychains`、`~/Library/LaunchAgents`），并按 `realpath` 校验符号链接；
+  `.xlsm` / `.xltm` / `.xlam` 等宏文件在打开前即拒绝。
 - **打开目标**：`app_open` 仅接受 http/https 网址、白名单应用与普通文件，拒绝 `.command`、
-  `.sh`、任意 `.app` 包等可执行目标。
-- **AX 目标**：hwnd 过期时 fail-closed 返回空根，不回退到前台应用；同名控件多于一个时
-  返回 `E_AMBIGUOUS` 而不是盲点第一个。
+  `.sh`、任意 `.app` 包（含 `.APP`、符号链接与 `.app/Contents/MacOS` 内程序）等可执行目标。
+- **AX 目标**：hwnd 过期或无法唯一匹配 AXWindow 时 fail-closed 返回空根，不回退到前台应用或
+  首个窗口；同名控件多于一个且未显式指定 `index` 时返回 `E_AMBIGUOUS` 而不是盲点第一个。
 
 macOS 相关安全问题请按上方同一渠道报告，并在报告中注明平台为 macOS。
 

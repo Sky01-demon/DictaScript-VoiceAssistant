@@ -406,21 +406,17 @@ else:
 
     def _mac_list_windows(include_invisible: bool = False, include_untitled: bool = False,
                           only_top_level: bool = True) -> list[dict]:
-        """复用 desktop-agent/macos_ax 的 CGWindowNumber 体系，保证 hwnd 与工具层一致。
+        """枚举 macOS 窗口（真实 CGWindowNumber 作为 hwnd），与工具层保持同一体系。
 
-        两套枚举若各用各的 hwnd（例如 pid*1000+idx），工具层拿到的 hwnd 会在
-        windows.list_windows() 里查不到 —— 这正是 review 指出的 hwnd 不一致问题。
+        不再使用 pid*1000+idx 之类的合成句柄：hwnd 统一为 Quartz 的
+        kCGWindowNumber，因此工具层与 rpa_backend 拿到的是同一套句柄。
         """
         if not _IS_MACOS:
             return []
         try:
-            from macos_ax import list_windows_macos  # type: ignore
+            from .macos_ax import _list_windows_macos as list_windows_macos
         except Exception:
-            try:
-                import macos_ax  # type: ignore
-                list_windows_macos = macos_ax.list_windows_macos
-            except Exception:
-                return []
+            return []
         try:
             rows = list_windows_macos(include_minimized=True)
         except Exception:
@@ -439,9 +435,9 @@ else:
                 items.append({
                     "hwnd": int(w.get("hwnd") or 0),
                     "title": title,
-                    "className": str(w.get("class") or w.get("proc") or ""),
+                    "className": str(w.get("process") or ""),
                     "pid": int(w.get("pid") or 0),
-                    "processName": str(w.get("proc") or ""),
+                    "processName": str(w.get("process") or ""),
                     "bounds": {"x": x0, "y": y0, "width": width, "height": height},
                     "visible": bool(w.get("visible", True)),
                     "minimized": bool(w.get("minimized", False)),
@@ -470,10 +466,7 @@ else:
                     return int(w.get("pid") or 0)
         except Exception:
             pass
-        try:
-            return int(hwnd) // 1000
-        except Exception:
-            return 0
+        return 0
 
     def _class_name(hwnd: int) -> str:
         try:
@@ -555,15 +548,20 @@ else:
             if w.get("active"):
                 return w
         if _IS_MACOS:
+            # Resolve the real CGWindowNumber for the frontmost application's
+            # window (never synthetic pid*1000+1 arithmetic).
             try:
-                from AppKit import NSWorkspace  # type: ignore
-                app = NSWorkspace.sharedWorkspace().frontmostApplication()
-                if app is not None:
-                    pid = int(app.processIdentifier())
-                    pname = str(app.localizedName() or "")
-                    return {"hwnd": pid * 1000 + 1, "title": pname, "className": pname, "pid": pid,
-                            "processName": pname, "bounds": {"x": 0, "y": 0, "width": 0, "height": 0},
-                            "visible": True, "minimized": False, "maximized": False, "active": True}
+                from . import macos_ax
+                fg = macos_ax.foreground_window_macos()
+                if fg is not None and int(fg.get("hwnd") or 0) > 0:
+                    for w in wins:
+                        if int(w.get("hwnd") or 0) == int(fg["hwnd"]):
+                            return {**w, "active": True}
+                    try:
+                        api = get_window_info(int(fg["hwnd"]))
+                        return {**api, "active": True}
+                    except Exception:
+                        pass
             except Exception:
                 pass
         return wins[0] if wins else None

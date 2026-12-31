@@ -33,7 +33,7 @@ if sys.platform == 'darwin':
     def start(file_path: str) -> dict:
         try:
             path = _resolve_mac(str(file_path or ''))
-            child = subprocess.Popen(['open', '-a', str(path)], shell=False, close_fds=True,
+            child = subprocess.Popen(['/usr/bin/open', '-a', str(path)], shell=False, close_fds=True,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return {'success': True, 'pid': child.pid}
         except (ValueError, TypeError, OSError):

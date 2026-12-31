@@ -15,8 +15,12 @@
 
 macOS 分支（`feat/macos-support`）使用以下额外组件，许可各自适用：
 
-- **pyobjc-core / pyobjc-framework-ApplicationServices / pyobjc-framework-Quartz / pyobjc-framework-Cocoa**
-  （PyObjC，MIT）：AXUIElement、CGWindowList、CGEvent、NSRunningApplication 等原生桥接。
+- **PyObjC**（MIT）：`requirements-macos.txt` 锁定并引用以下 7 个 framework 包——
+  `pyobjc-core`、`pyobjc-framework-Cocoa`、`pyobjc-framework-Quartz`、
+  `pyobjc-framework-ApplicationServices`、`pyobjc-framework-CoreText`、
+  `pyobjc-framework-Security`（Keychain 主密钥 `SecItemAdd`/`SecItemCopyMatching`）、
+  `pyobjc-framework-UniformTypeIdentifiers` 与 `pyobjc-framework-WebKit`。
+  用于 AXUIElement、CGWindowList、CGEvent、NSRunningApplication 等原生桥接及 Keychain 访问。
 - **python-docx**（MIT）与 **lxml**（BSD-3-Clause）、**et-xmlfile**（MIT）：macOS Office 读写。
 - **openpyxl**（MIT）：Excel 工作簿读写（替代 Windows COM）。
 - **sherpa-onnx** 与本地 SenseVoice/Silero 模型：与 Windows 版同源，模型许可见

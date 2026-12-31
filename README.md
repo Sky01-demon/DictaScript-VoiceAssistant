@@ -349,13 +349,18 @@ open dist/DictaScript.app
 
 ### 已知限制
 
-- 模型下载默认 fail-closed：SHA-256 不符即报错，不接受被替换/损坏的文件。
-- Keychain 主密钥：仅在条目确实不存在（`item not found`）时创建；读取失败或内容无效时
-  直接报错，**不会覆盖**既有密钥。主密钥通过 stdin 传入 `security`，不出现在 argv。
-- Office 写入路径限制在受保护根目录之外（`/System`、`/Library`、`/Applications`、`~/.Trash`、
-  `~/Library/Keychains`、`~/Library/LaunchAgents` 等）。
+- 模型下载默认 fail-closed：SHA-256 不符即报错，不接受被替换/损坏的文件；空文件/缺失文件
+  同样视为失败，三个模型文件（含 `silero_vad.onnx`）都会在打包前逐一核对哈希。
+- Keychain 主密钥：通过 Security.framework（`SecItemCopyMatching` / `SecItemAdd`）读写，
+  不启动子进程、不存在 TTY 交互；仅在条目确实不存在（`item not found`）时创建，写入后立即
+  回读比对，不一致则删除并报错。读取失败或内容无效时**直接报错**，**不会覆盖**既有密钥。
+- Office 写入路径限制在受保护根目录之外（`/System`、`/Library`、`/Applications`、`/usr`、
+  `/bin`、`/sbin`、`/etc`、`/private/etc`、`/var/db`、`/private/var/db`、`~/.Trash`、
+  `~/Library/Keychains`、`~/Library/LaunchAgents` 等），并对符号链接解析后的真实路径做校验。
+  `.xlsm` / `.xltm` / `.xlam` 等宏文件在打开前即被拒绝。
 - `app_open` 仅允许 http/https 网址、白名单应用与普通文件，拒绝 `.command` / `.sh` /
-  `.app` 任意包等可执行目标。
+  任意 `.app` 包（含大写 `.APP`、指向 `.app` 的符号链接与 `.app/Contents/MacOS` 内程序）
+  等可执行目标；`Terminal.app` 不在白名单内。
 
 ## 开发与验证（非日常使用）
 

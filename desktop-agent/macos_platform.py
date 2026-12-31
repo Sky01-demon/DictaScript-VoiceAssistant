@@ -56,8 +56,111 @@ def _keychain_account() -> str:
     return f"dictascript-{getpass.getuser()}"
 
 
+def _sec_error_names() -> dict[int, str]:
+    import Security  # type: ignore
+    names = {
+        "errSecSuccess": 0, "errSecItemNotFound": -25300, "errSecDuplicateItem": -25299,
+        "errSecUserCanceled": -128, "errSecAuthFailed": -25293,
+        "errSecInteractionNotAllowed": -25308, "errSecNoSuchKeychain": -25294,
+        "errSecInvalidKeychain": -25295, "errSecNoAccessForItem": -25243,
+        "errSecNotAvailable": -25291, "errSecDecode": -26275,
+    }
+    for name, fallback in names.items():
+        val = getattr(Security, name, fallback)
+        try:
+            names[name] = int(val)
+        except Exception:
+            names[name] = fallback
+    return names
+
+
+def _sec_error_name(status: int, names: dict[int, str] | None = None) -> str:
+    names = names or _sec_error_names()
+    for k, v in names.items():
+        if v == int(status):
+            return k
+    return f"OSStatus({int(status)})"
+
+
+def _keychain_security_api():
+    """Return (Security, CoreFoundation) or raise OSError if PyObjC is missing."""
+    try:
+        import Security  # type: ignore
+        import CoreFoundation  # type: ignore
+        return Security, CoreFoundation
+    except Exception as exc:  # noqa: BLE001
+        raise OSError(
+            "缺少 PyObjC Security/CoreFoundation 依赖，无法访问 macOS Keychain 主密钥。"
+            "请安装 requirements-macos.txt 中的 pyobjc-framework-Security。"
+        ) from exc
+
+
+def _keychain_lookup_key(security_mod, service: str, account: str) -> bytes | None:
+    """Read the raw master key from the Keychain without any TTY interaction.
+
+    Returns the bytes, or None when the item does not exist. Raises OSError for
+    every other failure (locked keychain, user denied, etc.) so callers never
+    overwrite an existing key they could not read.
+    """
+    names = _sec_error_names()
+    query = {
+        security_mod.kSecClass: security_mod.kSecClassGenericPassword,
+        security_mod.kSecAttrService: service,
+        security_mod.kSecAttrAccount: account,
+        security_mod.kSecReturnData: True,
+        security_mod.kSecMatchLimit: security_mod.kSecMatchLimitOne,
+    }
+    status, data = security_mod.SecItemCopyMatching(query, None)
+    status = int(status)
+    if status == 0:
+        try:
+            raw = bytes(data) if data is not None else b""
+        except Exception as exc:  # noqa: BLE001
+            raise OSError(f"macOS Keychain 主密钥读取失败：无法转换返回数据（{type(exc).__name__}）。") from exc
+        return raw
+    if status == names["errSecItemNotFound"]:
+        return None
+    raise OSError(
+        f"macOS Keychain 读取失败（{int(status)} / {_sec_error_name(status, names)}）："
+        "无法确认主密钥是否已存在，已停止，不会新建或覆盖既有密钥。"
+    )
+
+
+def _keychain_store_key(security_mod, service: str, account: str, key: bytes) -> None:
+    """Store the hex-encoded (64 ASCII chars, same format as `security -w`) key."""
+    names = _sec_error_names()
+    item = {
+        security_mod.kSecClass: security_mod.kSecClassGenericPassword,
+        security_mod.kSecAttrService: service,
+        security_mod.kSecAttrAccount: account,
+        security_mod.kSecValueData: key.hex().encode("ascii"),
+    }
+    status, _item = security_mod.SecItemAdd(item, None)
+    status = int(status)
+    if status != 0:
+        raise OSError(
+            f"macOS Keychain 主密钥写入失败（{int(status)} / {_sec_error_name(status, names)}）。"
+        )
+
+
+def _keychain_delete_key(security_mod, service: str, account: str) -> None:
+    try:
+        security_mod.SecItemDelete({
+            security_mod.kSecClass: security_mod.kSecClassGenericPassword,
+            security_mod.kSecAttrService: service,
+            security_mod.kSecAttrAccount: account,
+        })
+    except Exception:
+        pass
+
+
 def _load_or_create_master_key() -> bytes:
-    """Return a 32-byte per-user master key stored in macOS Keychain."""
+    """Return a 32-byte per-user master key stored in macOS Keychain.
+
+    Uses Security.framework directly (SecItemCopyMatching / SecItemAdd) so no
+    TTY-attached subprocess is ever spawned. The stored key is read back and
+    compared byte-for-byte immediately after creation; a mismatch fails closed.
+    """
     global _MEMORY_MASTER_KEY, _MASTER_KEY_CACHE
     with _MASTER_KEY_LOCK:
         if os.environ.get("DICTASCRIPT_KEYCHAIN_BACKEND") == "memory":
@@ -67,19 +170,15 @@ def _load_or_create_master_key() -> bytes:
         if _MASTER_KEY_CACHE is not None:
             return _MASTER_KEY_CACHE
         account = _keychain_account()
-        find = subprocess.run(
-            ["/usr/bin/security", "find-generic-password",
-             "-s", KEYCHAIN_SERVICE, "-a", account, "-w"],
-            capture_output=True, text=True, timeout=10, check=False,
-        )
-        if find.returncode == 0:
-            raw_hex = find.stdout.strip()
+        security_mod, _cf = _keychain_security_api()
+        raw = _keychain_lookup_key(security_mod, KEYCHAIN_SERVICE, account)
+        if raw is not None:
             try:
-                key = bytes.fromhex(raw_hex)
+                key = bytes.fromhex(raw.decode("ascii").strip())
                 if len(key) == 32:
                     _MASTER_KEY_CACHE = key
                     return key
-            except ValueError:
+            except Exception:
                 pass
             # 条目存在但内容不是合法的 32 字节密钥：绝不覆盖（会永久损坏已保存的
             # API Key）。fail-closed 返回错误，让用户自行处理 Keychain 条目。
@@ -88,27 +187,20 @@ def _load_or_create_master_key() -> bytes:
                 "为避免覆盖既有密钥导致已保存的 API Key 永久不可解密，已停止。"
                 "请检查「钥匙串访问」中的 DictaScript.MasterKey.v1 条目。"
             )
-        if find.returncode != 44:
-            # 除「item not found」(44) 之外的失败（锁定、用户拒绝、钥匙串不可用）
-            # 也可能掩盖一个已存在的密钥 —— 绝不能因此新建并覆盖。
-            raise OSError(
-                f"macOS Keychain 读取失败 ({find.returncode}): "
-                f"{(find.stderr or '').strip()[:160]}"
-            )
         key = os.urandom(32)
-        # 主密钥不进 argv（ps 可见）：-w 不带值时 security 从 stdin 读，
-        # 要求输入两次（password + retype）。
-        _hex = key.hex()
-        add = subprocess.run(
-            ["/usr/bin/security", "add-generic-password",
-             "-s", KEYCHAIN_SERVICE, "-a", account, "-w"],
-            input=f"{_hex}\n{_hex}\n",
-            capture_output=True, text=True, timeout=10, check=False,
-        )
-        if add.returncode != 0:
+        _keychain_store_key(security_mod, KEYCHAIN_SERVICE, account, key)
+        readback = _keychain_lookup_key(security_mod, KEYCHAIN_SERVICE, account)
+        try:
+            readback_key = bytes.fromhex(readback.decode("ascii").strip()) if readback else b""
+        except Exception:
+            readback_key = b""
+        if readback is None or not hmac.compare_digest(readback_key, key):
+            try:
+                _keychain_delete_key(security_mod, KEYCHAIN_SERVICE, account)
+            except Exception:
+                pass
             raise OSError(
-                f"macOS Keychain operation failed ({add.returncode}): "
-                f"{(add.stderr or '').strip()[:160]}"
+                "macOS Keychain 主密钥写入后回读不一致，已删除刚写入的条目并停止。"
             )
         _MASTER_KEY_CACHE = key
         return key

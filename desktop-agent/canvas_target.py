@@ -354,12 +354,21 @@ def check_before_press(action, x, y, points):
 
 if sys.platform != "win32":
     # macOS/其他平台没有 Win32 客户区/工作区/浮窗停放 API：整条画布守卫直接跳过，
-    # 不阻断拖拽动作，也绝不执行依赖 user32 的逻辑。
+    # 不阻断拖拽动作，也绝不执行依赖 user32 的逻辑。同时禁止直接调用依赖 Win32
+    # 句柄/进程的 helper（防止上层误调用时触发 NoneType 崩溃）。
     def root_at(x, y):  # noqa: D103
         return 0
 
     def bar_rect():  # noqa: D103
         return None
+
+    def _unsupported(name):  # noqa: D103
+        def _fn(*_a, **_k):
+            raise Obstructed(f"当前平台不支持 {name}（仅 Windows 提供 Win32 画布守卫）。")
+        return _fn
+
+    _rect_of = _unsupported("_rect_of")
+    _process_exe = _unsupported("_process_exe")
 
     def plan(action, size):  # noqa: D103
         from actions import screen_size as current_screen_size

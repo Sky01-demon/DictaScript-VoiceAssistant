@@ -134,17 +134,22 @@ def _smooth_move(x: int, y: int, duration_ms: int) -> None:
         time.sleep(duration / 1000.0 / steps)
 
 
+def _foreground_hwnd_macos() -> int:
+    """Return the frontmost window's CGWindowNumber (0 when unavailable)."""
+    try:
+        from . import macos_ax
+        fg_info = macos_ax.foreground_window_macos()
+        return int((fg_info or {}).get("hwnd") or 0)
+    except Exception:
+        return 0
+
+
 def _check_expected_hwnd(expected_hwnd) -> None:
     if expected_hwnd is None:
         return
     if sys.platform == "darwin":
         # macOS：用 CGWindowList 的前台窗口做同样核对（不要碰 user32）。
-        try:
-            import macos_ax
-            fg_info = macos_ax.foreground_window_macos()
-            fg = int((fg_info or {}).get("hwnd") or 0)
-        except Exception:
-            fg = 0
+        fg = _foreground_hwnd_macos()
     else:
         fg = win.user32.GetForegroundWindow()
     if not fg or int(fg) != int(expected_hwnd):

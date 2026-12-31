@@ -48,20 +48,9 @@ def _backend():
 
 def _uia_run(fn: Callable[[], Any], timeout: float = 12.0) -> Any:
     if sys.platform == 'darwin':
-        box: dict[str, Any] = {}
-        def _worker():
-            try:
-                box["value"] = fn()
-            except Exception as exc:
-                box["exc"] = exc
-        t = threading.Thread(target=_worker, daemon=True)
-        t.start()
-        t.join(timeout=max(0.5, float(timeout)))
-        if t.is_alive():
-            raise ToolError("E_AX_TIMEOUT", "macOS Accessibility 调用超时。", safe_to_fallback=True)
-        if "exc" in box:
-            raise box["exc"]
-        return box.get("value")
+        # No Win32 STA/COM on macOS: run inline (AX calls are synchronous and the
+        # backend already has internal timeouts). Preserve return values exactly.
+        return fn()
     if sys.platform != 'win32':
         raise ToolError('E_PLATFORM_UNSUPPORTED', 'Win32 UIA 桌面控件接口仅支持 Windows，当前平台不可用。', safe_to_fallback=False)
     return _backend()._run_in_uia_thread(fn, timeout=timeout)
@@ -482,12 +471,13 @@ def _uia_invoke(args: dict[str, Any], ctx) -> dict[str, Any]:
         return err
     if sys.platform == "darwin":
         import macos_ax
+        raw_index = args.get("index")
         res = macos_ax.ax_invoke(
             hwnd,
             target_name=args.get("target_name"),
             automation_id=args.get("automation_id"),
             role=args.get("role"),
-            index=int(args.get("index") or 1),
+            index=int(raw_index) if raw_index is not None else None,
             timeout=10.0,
         )
         st = res.get("status")
@@ -693,13 +683,14 @@ def _uia_set_text(args: dict[str, Any], ctx) -> dict[str, Any]:
         return err
     if sys.platform == "darwin":
         import macos_ax
+        raw_index = args.get("index")
         res = macos_ax.ax_set_text(
             hwnd,
             text,
             target_name=target_name,
             automation_id=automation_id,
             role=args.get("role"),
-            index=int(args.get("index") or 1),
+            index=int(raw_index) if raw_index is not None else None,
             clear_first=bool(args.get("clear_first", True)),
             press_enter=bool(args.get("press_enter", False)),
             timeout=10.0,
@@ -712,6 +703,9 @@ def _uia_set_text(args: dict[str, Any], ctx) -> dict[str, Any]:
             return _fail("E_PASSWORD_PROTECTED", "目标是密码框，拒绝写入且不读取其值。", "ax", committed=False, fallback=False)
         if st == "notfound":
             return _fail("E_NOT_FOUND", "未找到唯一可用的非密码可写控件，未写入任何文字。", "ax", committed=False, fallback=True)
+        if st == "ambiguous":
+            return _fail("E_AMBIGUOUS", f"匹配到 {res.get('count')} 个可写控件，拒绝随机写入。",
+                         "ax", committed=False, fallback=False)
         if st != "done":
             return _fail("E_UIA_SET_VALUE_FAILED", f"AXValue 写入失败（{res.get('exc')}）。", "ax", committed=False, fallback=False)
         # output_schema 的 method 只允许 uia_value / keyboard
@@ -1034,6 +1028,7 @@ def get_tool_specs() -> list[ToolSpec]:
             "target_name": {"type": "string", "maxLength": 200},
             "automation_id": {"type": "string", "maxLength": 200},
             "hwnd": {"type": "integer", "minimum": 1},
+            "index": {"type": "integer", "minimum": 1, "maximum": 50},
         }, required=["text"]),
         output_schema=_obj({
             "hwnd": {"type": "integer"}, "target_name": {"type": "string"},

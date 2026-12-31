@@ -73,7 +73,7 @@ def open_accessibility_settings() -> dict[str, Any]:
         return {"ok": False, "error": "仅支持 macOS"}
     try:
         proc = subprocess.run(
-            ["open", ACCESSIBILITY_SETTINGS_URL],
+            ["/usr/bin/open", ACCESSIBILITY_SETTINGS_URL],
             capture_output=True,
             text=True,
             timeout=5,
@@ -475,8 +475,92 @@ def _path_level(el: Any, index: int) -> dict[str, Any]:
 
 
 def _pid_from_hwnd(hwnd: int) -> int:
+    """Resolve the owning pid of a CGWindowNumber from the live window list.
+
+    No synthetic hwnd math: returns 0 when the window is not in the live list.
+    """
     h = int(hwnd or 0)
-    return h // 1000 if h >= 1000 else h
+    if h <= 0 or not IS_MACOS or _Quartz is None:
+        return 0
+    try:
+        from . import windows as win_mod
+        info = win_mod.get_window_info(h)
+        return int(info.get("pid") or 0) if info else 0
+    except Exception:
+        return 0
+
+
+def _list_windows_macos(include_minimized: bool = True) -> list[dict[str, Any]]:
+    """Enumerate macOS windows via Quartz CGWindowListCopyWindowInfo."""
+    if not IS_MACOS or _Quartz is None:
+        return []
+    try:
+        opts = (
+            _Quartz.kCGWindowListExcludeDesktopElements
+            if include_minimized
+            else (_Quartz.kCGWindowListOptionOnScreenOnly | _Quartz.kCGWindowListExcludeDesktopElements)
+        )
+        raw = _Quartz.CGWindowListCopyWindowInfo(opts, _Quartz.kCGNullWindowID) or []
+    except Exception:
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw:
+        try:
+            if int(item.get("kCGWindowLayer", 0) or 0) != 0:
+                continue
+            hwnd = int(item.get("kCGWindowNumber", 0) or 0)
+            if not hwnd:
+                continue
+            bounds = item.get("kCGWindowBounds") or {}
+            x = int(round(float(bounds.get("X", 0) or 0)))
+            y = int(round(float(bounds.get("Y", 0) or 0)))
+            w = int(round(float(bounds.get("Width", 0) or 0)))
+            h = int(round(float(bounds.get("Height", 0) or 0)))
+            if w <= 0 or h <= 0:
+                continue
+            onscreen = bool(item.get("kCGWindowIsOnscreen", False))
+            alpha = float(item.get("kCGWindowAlpha", 1.0) or 0.0)
+            if alpha <= 0 and not include_minimized:
+                continue
+            if not include_minimized and not onscreen:
+                continue
+            out.append({
+                "hwnd": hwnd,
+                "pid": int(item.get("kCGWindowOwnerPID", 0) or 0),
+                "process": str(item.get("kCGWindowOwnerName", "") or ""),
+                "title": str(item.get("kCGWindowName", "") or ""),
+                "rect": [x, y, x + w, y + h],
+                "visible": onscreen,
+                "minimized": not onscreen,
+            })
+        except Exception:
+            continue
+    return out
+
+
+def foreground_window_macos() -> dict[str, Any] | None:
+    """Return the frontmost normal application window on macOS.
+
+    Uses the AppKit frontmost application pid (when available) and matches it
+    against the live CGWindowList (real kCGWindowNumber). Returns None when no
+    window can be reliably identified.
+    """
+    if not IS_MACOS or _Quartz is None:
+        return None
+    front_pid = 0
+    try:
+        from AppKit import NSWorkspace  # type: ignore
+        front = NSWorkspace.sharedWorkspace().frontmostApplication()
+        front_pid = int(front.processIdentifier()) if front is not None else 0
+    except Exception:
+        front_pid = 0
+    wins = _list_windows_macos(include_minimized=False)
+    if front_pid:
+        cands = [w for w in wins if int(w.get("pid") or 0) == front_pid]
+        if not cands:
+            return None
+        return max(cands, key=lambda w: (w["rect"][2] - w["rect"][0]) * (w["rect"][3] - w["rect"][1]))
+    return wins[0] if wins else None
 
 
 def _window_desc_from_ax(ax_win: Any, hwnd: int = 0) -> dict[str, Any]:
@@ -489,7 +573,7 @@ def _window_desc_from_ax(ax_win: Any, hwnd: int = 0) -> dict[str, Any]:
             pname = str(_ax_attr(app_el, "AXTitle", "") or "")
         except Exception:
             pass
-    eff_hwnd = int(hwnd) if hwnd else (pid * 1000 + 1 if pid > 0 else 0)
+    eff_hwnd = int(hwnd) if hwnd else 0
     return {
         "hwnd": eff_hwnd,
         "title": title,
@@ -503,7 +587,39 @@ def _window_desc_from_ax(ax_win: Any, hwnd: int = 0) -> dict[str, Any]:
     }
 
 
+def _ax_window_matches_hwnd(ax_win: Any, hwnd: int, win_info: dict[str, Any] | None) -> bool:
+    """Check whether an AXWindow corresponds to the CGWindowNumber."""
+    if ax_win is None:
+        return False
+    # AXWindows carry AXWindowNumber on recent macOS.
+    num = _ax_attr(ax_win, "AXWindowNumber")
+    if num is not None:
+        try:
+            if int(num) == int(hwnd):
+                return True
+        except Exception:
+            pass
+        return False
+    # Fallback: title + bounds (only when title is non-empty and matches, or
+    # bounds match when the CGWindow has no title).
+    if not win_info:
+        return False
+    target_title = str(win_info.get("title") or "")
+    rect = win_info.get("rect") or [0, 0, 0, 0]
+    try:
+        rl, rt, rr, rb = [int(v) for v in rect]
+    except Exception:
+        return False
+    if target_title and _ax_name(ax_win) != target_title:
+        return False
+    b = _ax_bounds(ax_win)
+    if b["width"] <= 0 or b["height"] <= 0:
+        return False
+    return abs(b["x"] - rl) <= 8 and abs(b["y"] - rt) <= 8 and abs((b["x"] + b["width"]) - rr) <= 8 and abs((b["y"] + b["height"]) - rb) <= 8
+
+
 def _ax_window_for_hwnd(hwnd: int) -> tuple[Any, dict[str, Any]]:
+    """Resolve an AXWindow for a CGWindowNumber. Fail-closed (never guesses)."""
     require_accessibility_trusted("macOS 窗口元素树访问")
     from . import windows as win_mod
 
@@ -512,29 +628,24 @@ def _ax_window_for_hwnd(hwnd: int) -> tuple[Any, dict[str, Any]]:
         win_info = win_mod.get_window_info(int(hwnd))
     except Exception:
         win_info = None
+    if win_info is None:
+        # Stale/unknown hwnd: never fall back to the foreground app or another window.
+        raise MacAXError("window_not_found", f"窗口已不存在（hwnd={hwnd}）")
 
-    pid = int(win_info["pid"]) if win_info and win_info.get("pid") else _pid_from_hwnd(hwnd)
+    pid = int(win_info.get("pid") or 0)
     if pid <= 0:
         raise MacAXError("window_not_found", f"无效的窗口句柄（hwnd={hwnd}）")
     app_el = _AS.AXUIElementCreateApplication(pid)
     wins = _ax_attr(app_el, "AXWindows") or []
     wins = list(wins)
-    if not wins:
-        # 部分应用只有主窗口或根应用节点
-        fw = _ax_attr(app_el, "AXFocusedWindow") or _ax_attr(app_el, "AXMainWindow")
-        if fw is not None:
-            wins = [fw]
-    if not wins:
-        raise MacAXError("window_not_found", f"进程 {pid}（hwnd={hwnd}）没有可访问的 AXWindows")
-
-    chosen = wins[0]
-    want_title = str((win_info or {}).get("title") or "")
-    if want_title:
-        for w in wins:
-            if _ax_name(w) == want_title:
-                chosen = w
-                break
-    desc = win_info or _window_desc_from_ax(chosen, hwnd=int(hwnd))
+    chosen = None
+    for w in wins:
+        if _ax_window_matches_hwnd(w, int(hwnd), win_info):
+            chosen = w
+            break
+    if chosen is None:
+        raise MacAXError("window_not_found", f"无法唯一确定 hwnd={hwnd} 对应的 AXWindow")
+    desc = dict(win_info)
     desc.setdefault("topControlType", _ax_control_type(chosen))
     desc.setdefault("topName", _ax_name(chosen))
     desc.setdefault("topClassName", _ax_role(chosen))
@@ -611,9 +722,9 @@ def _resolve_element(description: dict[str, Any]) -> tuple[Any, Any, dict[str, A
     desc = description or {}
     win_meta = desc.get("window") or {}
     hwnd = int(win_meta.get("hwnd") or 0)
-    if not hwnd and win_meta.get("pid"):
-        hwnd = int(win_meta["pid"]) * 1000 + 1
     if not hwnd:
+        # No hwnd in the descriptor: resolve the window through the live window
+        # list by title/process (never via synthetic pid arithmetic).
         from . import windows as win_mod
         matches = win_mod.find_windows(
             title_contains=str(win_meta.get("title") or ""),
@@ -621,6 +732,8 @@ def _resolve_element(description: dict[str, Any]) -> tuple[Any, Any, dict[str, A
         )
         if matches:
             hwnd = int(matches[0]["hwnd"])
+    if not hwnd:
+        raise MacAXError("window_not_found", "无法确定目标窗口（缺少有效 hwnd）")
     ax_win, win_info = _ax_window_for_hwnd(hwnd)
     path = list(desc.get("path") or [])
     if not path:
@@ -857,11 +970,41 @@ def set_value(
         err = _AS.AXUIElementSetAttributeValue(el, "AXValue", val_str)
         if err == 0:
             rb = "" if is_pwd else str(_ax_attr(el, "AXValue", "") or "")
-            return {"ok": True, "method": "value", "readback": rb}
+            matched = bool(is_pwd or (not clear and rb == val_str) or rb.rstrip("\r") == val_str.rstrip("\r\n"))
+            return {"ok": True, "method": "value", "readback": rb,
+                    "value_matched": bool(matched)}
         if mode == "value":
             raise MacAXError("action_failed", f"设置 AXValue 失败（err={err}）")
 
-    # 回退：聚焦控件 + CGEvent 输入
+    # 回退：键盘输入前必须先激活并核实目标窗口在前台，否则绝不盲发按键
+    # （盲按键会落到其它窗口上）。
+    target_hwnd = int(win_info.get("hwnd") or 0)
+    target_pid = int(win_info.get("pid") or _ax_pid(el))
+    if target_pid > 0 and target_hwnd <= 0:
+        # Resolve the CGWindowNumber for this pid from the live window list.
+        try:
+            from . import windows as win_mod
+            for w in win_mod.list_windows(include_untitled=True):
+                if int(w.get("pid") or 0) == target_pid:
+                    target_hwnd = int(w.get("hwnd") or 0)
+                    break
+        except Exception:
+            target_hwnd = 0
+    if activate:
+        _activate_app(target_pid)
+    if target_hwnd <= 0:
+        raise MacAXError("element_offscreen", "无法确认目标窗口，拒绝盲发键盘输入")
+    front_ok = False
+    deadline = time.time() + 0.6
+    while time.time() < deadline:
+        fg = foreground_window_macos()
+        if fg and int(fg.get("hwnd") or 0) == target_hwnd:
+            front_ok = True
+            break
+        time.sleep(0.05)
+    if not front_ok:
+        raise MacAXError("not_frontmost", "目标窗口不在前台，拒绝盲发键盘输入")
+
     _AS.AXUIElementSetAttributeValue(el, "AXFocused", True)
     bounds = _ax_bounds(el)
     if bounds["width"] > 0 and bounds["height"] > 0:
@@ -871,7 +1014,8 @@ def set_value(
         cg_press_vk(0x08)        # Backspace
     cg_type_text(val_str)
     rb = "" if is_pwd else str(_ax_attr(el, "AXValue", "") or "")
-    return {"ok": True, "method": "keys", "readback": rb}
+    matched = bool(is_pwd or rb.rstrip("\r") == val_str.rstrip("\r\n"))
+    return {"ok": True, "method": "keys", "readback": rb, "value_matched": matched}
 
 
 def get_text(description: dict[str, Any], mode: str = "auto", max_length: int = 20000) -> dict[str, Any]:
@@ -1029,7 +1173,7 @@ def screenshot(
         if parent:
             os.makedirs(parent, exist_ok=True)
     rect = f"{bounds['x']},{bounds['y']},{bounds['width']},{bounds['height']}"
-    proc = subprocess.run(["screencapture", "-x", "-R", rect, out], capture_output=True, timeout=10)
+    proc = subprocess.run(["/usr/sbin/screencapture", "-x", "-R", rect, out], capture_output=True, timeout=10)
     if proc.returncode != 0 or not os.path.isfile(out):
         raise MacAXError("screenshot_failed", f"screencapture 失败：{proc.stderr.decode('utf-8', 'replace')}")
     return {"path": out, "width": bounds["width"], "height": bounds["height"], "bounds": bounds}

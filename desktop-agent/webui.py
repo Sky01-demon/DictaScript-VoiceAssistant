@@ -188,6 +188,16 @@ def _screen_size() -> tuple[int, int]:
         return 1920, 1080
 
 
+def _cocoa_points() -> bool:
+    """True on macOS where pywebview/Cocoa window geometry is in points.
+
+    Window dimensions on macOS are in points (1 point = 1 CSS px); they must NOT
+    be multiplied by devicePixelRatio (a Retina 2x display would otherwise
+    create a window twice the intended CSS size).
+    """
+    return sys.platform == "darwin"
+
+
 def _virtual_screen_rect() -> tuple[int, int, int, int]:
     """(left, top, width, height) across all monitors (negative coords allowed)."""
     if sys.platform == "darwin":
@@ -203,6 +213,13 @@ def _virtual_screen_rect() -> tuple[int, int, int, int]:
 
 
 def _left_button_down() -> bool:
+    if sys.platform == "darwin":
+        try:
+            import Quartz  # type: ignore
+            return bool(Quartz.CGEventSourceButtonState(Quartz.kCGEventSourceStateCombinedSessionState,
+                                                        Quartz.kCGMouseButtonLeft))
+        except Exception:
+            return True
     try:
         return bool(user32.GetAsyncKeyState(0x01) & 0x8000)
     except Exception:
@@ -210,6 +227,12 @@ def _left_button_down() -> bool:
 
 
 def _cursor_pos() -> tuple[int, int] | None:
+    if sys.platform == "darwin":
+        try:
+            import macos_platform
+            return macos_platform.cursor_pos()
+        except Exception:
+            return None
     try:
         pt = wintypes.POINT()
         if user32.GetCursorPos(ctypes.byref(pt)):
@@ -227,6 +250,11 @@ def _work_area_for_hwnd(hwnd: int) -> tuple[int, int, int, int] | None:
     numbers stay in the same DPI context as GetWindowRect in this process.
     """
     try:
+        if sys.platform == "darwin":
+            w, h = _screen_size()
+            # macOS: the visible work area is approximately the full screen
+            # (no taskbar equivalent; Dock/MenuBar are handled by Cocoa).
+            return 0, 0, int(w), int(h)
         if not hwnd:
             return None
         hmon = user32.MonitorFromWindow(wintypes.HWND(int(hwnd)), 2)  # DEFAULTTONEAREST
@@ -678,6 +706,27 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
             pass
 
     # ------------------------------------------------------------------ window helpers
+    def _px_scale(self) -> float:
+        """CSS px -> native window units.
+
+        Windows geometry is physical pixels, so multiply by DPR. On macOS the
+        Cocoa/pywebview window APIs are in points (1 point == 1 CSS px), so the
+        DPR must not be applied (Retina would otherwise double the size).
+
+        The point-based behaviour only applies when a real Cocoa pywebview
+        window is attached (``self.window`` exposes ``resize``/``move`` and
+        ``user32 is None``): unit tests on macOS that drive the Windows
+        geometry code path keep the physical-pixel DPR scaling.
+        """
+        if _cocoa_points() and user32 is None:
+            win = getattr(self, "window", None)
+            if win is not None and callable(getattr(win, "resize", None)) and callable(getattr(win, "move", None)):
+                return 1.0
+        try:
+            return max(1.0, float(self.dpr or 1.0))
+        except Exception:
+            return 1.0
+
     def _resolve_hwnd(self) -> int | None:
         if user32 is None:
             return 0
@@ -946,8 +995,9 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
             self.css_height = 280
         sw, sh = _screen_size()
         left, top, right, bottom = _work_area_for_hwnd(self.hwnd) or (0, 0, sw, sh)
-        w = max(36, min(right - left - 16, int(round(self.css_width * self.dpr))))
-        h = max(40, min(bottom - top - 16, int(round(self.css_height * self.dpr))))
+        scale = self._px_scale()
+        w = max(36, min(right - left - 16, int(round(self.css_width * scale))))
+        h = max(40, min(bottom - top - 16, int(round(self.css_height * scale))))
         x = left + (right - left - w) // 2
         y = max(top + 8, bottom - h - 12)
         self._last_w, self._last_h = w, h
@@ -1077,7 +1127,7 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
         def contains(rr: tuple[int, int, int, int], p: tuple[int, int]) -> bool:
             return rr[0] <= p[0] < rr[0] + rr[2] and rr[1] <= p[1] < rr[1] + rr[3]
 
-        margin = round(12 * self.dpr)
+        margin = round(12 * self._px_scale())
         if not any(contains((x-margin, y-margin, w+2*margin, hh+2*margin), p) for p in pts):
             return None
         sw, sh = _screen_size()
@@ -1144,7 +1194,7 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                 raise RuntimeError('无法核实助手的位置，未继续操作。')
             x,y,w,h = rect
             left,top,cw,ch = client
-            margin = max(6,round(self.dpr*10))
+            margin = max(6, round(self._px_scale() * 10))
             right,bottom = left+cw+margin,top+ch+margin
             left,top = left-margin,top+ch//2-margin
             def clear(a,b):
@@ -4750,7 +4800,7 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                 self.dpr = max(1.0, float(dpr))
         except Exception:
             pass
-        h = max(36, int(round(h_css * self.dpr)))
+        h = max(36, int(round(h_css * self._px_scale())))
         with self.lock:
             if self.state.get("mini"):
                 # mini geometry is explicit; a late ResizeObserver/ready
@@ -4777,7 +4827,7 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
             if self.state.get('compact'):
                 if self._expanded_width is None:
                     self._expanded_width = w
-                new_w = min(self._expanded_width, round(CSS_WIDTH_COMPACT * self.dpr))
+                new_w = min(self._expanded_width, round(CSS_WIDTH_COMPACT * self._px_scale()))
             elif self._expanded_width is not None:
                 new_w = self._expanded_width
             new_w = min(new_w, right - left)
@@ -4828,7 +4878,8 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                 # local offset is in CSS px, not virtual-screen coordinates.
                 if not self.state.get('mini'):
                     return {"ok": False, "stale": True}
-                dx, dy = float(local_x) * self.dpr, float(local_y) * self.dpr
+                _sc = self._px_scale()
+                dx, dy = float(local_x) * _sc, float(local_y) * _sc
                 if not (0 <= dx <= r[2] and 0 <= dy <= r[3]):
                     return {"ok": False}
                 pt = (r[0] + round(dx), r[1] + round(dy))
@@ -4979,7 +5030,7 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                                       "compact": bool(self.state.get("compact"))}
                 # 56 CSS px; in physical px multiply by the page's dpr. Keep
                 # it safely inside the 30..110 px acceptance envelope.
-                side = max(48, min(110, int(round(56 * max(1.0, float(self.dpr or 1.0))))))
+                side = max(48, min(110, int(round(56 * self._px_scale()))))
                 nx, ny = x, y
                 wa = _work_area_for_hwnd(h)
                 if wa:

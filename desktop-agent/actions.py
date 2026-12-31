@@ -1341,19 +1341,34 @@ def _semantic_action(uia, action, controller):
         # 单测用 fake uia（无 _use_mac_ax）验证 Windows 逻辑时仍走原路径。
         ready()
         element = action['element']
-        desc = {"window": element["window"], "path": element.get("path") or [], "strict": True}
+        window = element.get('window') if isinstance(element, dict) else None
+        # 与 Windows 路径一致的过期/自身窗口守卫：结果必须为真，异常不吞。
+        if not isinstance(window, dict):
+            return {'ok': False, 'verified': False,
+                    'detail': '原工作窗口已变化或属于助手，已停止。',
+                    'error_code': 'E_SELF_WINDOW'}
+        _uia_win = getattr(uia, 'win', None)
+        _live_pid = getattr(_uia_win, '_window_pid', None) if _uia_win is not None else None
         try:
-            if host_window.external(element["window"], uia.win._window_pid):
-                pass
+            _external_ok = bool(host_window.external(window, _live_pid if callable(_live_pid) else None))
         except Exception:
-            pass
+            _external_ok = False
+        if not _external_ok:
+            return {'ok': False, 'verified': False,
+                    'detail': '原工作窗口已变化或属于助手，已停止。',
+                    'error_code': 'E_SELF_WINDOW'}
+        desc = {"window": window, "path": element.get("path") or [], "strict": True}
         method = str(action.get('method') or 'invoke')
         try:
             if action['action'] == 'settext':
                 res = uia.set_value(desc, str(action.get('text') or ''), activate=False)
                 ok = bool(res.get("ok"))
-                return {'ok': ok, 'method': 'value', 'verified': bool(res.get("value_matched")),
-                        'detail': '已核对输入内容。' if ok else '无法核实输入内容，已停止后续操作。'}
+                matched = bool(res.get("value_matched"))
+                out = {'ok': ok, 'method': 'value', 'verified': matched,
+                       'detail': '已核对输入内容。' if (ok and matched) else '无法核实输入内容，已停止后续操作。'}
+                if not (ok and matched):
+                    out['error_code'] = 'E_UIA_UNCONFIRMED'
+                return out
             if method == 'focus':
                 res = uia.focus(desc, activate=False)
                 return {'ok': bool(res.get('ok')), 'method': 'focus', 'verified': bool(res.get('ok')),
@@ -1362,7 +1377,7 @@ def _semantic_action(uia, action, controller):
             ok = bool(res.get('ok'))
             return {'ok': ok, 'method': method, 'verified': ok and method != 'invoke',
                     'detail': '已调用控件，未移动鼠标。' if ok else '控件操作未能确认，已停止。'}
-        except Exception as exc:  # noqa: BLE001
+        except Exception:  # noqa: BLE001
             return {'ok': False, 'verified': False, 'detail': '控件操作未能确认，已停止；不会改用鼠标或重复提交。',
                     'error_code': 'E_UIA_UNCONFIRMED'}
 

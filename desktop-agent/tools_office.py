@@ -19,21 +19,21 @@ from office_com import progid_installed, run_office_session
 LAYER = "app_api"
 
 _WIN_FORBIDDEN = (r"C:\Windows", r"C:\Program Files", r"C:\Program Files (x86)", r"D:\LegacyAutomation")
-_MAC_FORBIDDEN = (
-    "/System", "/Library", "/Applications", "/usr", "/bin", "/sbin", "/private", "/dev",
-    "/var",   # 不包含 /var/folders 下的用户临时目录，见下方修正
-)
 if sys.platform == "darwin":
     _h = os.path.expanduser("~")
     _FORBIDDEN_PATHS = (
-        "/System", "/Library", "/Applications", "/usr", "/bin", "/sbin", "/private/etc",
-        "/private/var/db", os.path.join(_h, ".Trash"),
+        "/System", "/Library", "/Applications", "/usr", "/bin", "/sbin",
+        "/etc", "/private/etc", "/var/db", "/private/var/db",
+        "/dev",
+        os.path.join(_h, ".Trash"),
         os.path.join(_h, "Library", "Keychains"),
         os.path.join(_h, "Library", "LaunchAgents"),
     )
 else:
     _FORBIDDEN_PATHS = _WIN_FORBIDDEN
 FORBIDDEN_ROOTS = tuple(os.path.normcase(os.path.abspath(p)) for p in _FORBIDDEN_PATHS)
+# Windows-only dead variable kept for compatibility with nothing; explicitly not used.
+_MAC_FORBIDDEN = ()
 
 _SHEET_BAD_CHARS = re.compile(r"[\[\]:\*\?/\\]")
 _READ_STAT_CACHE: dict[str, tuple[int, int]] = {}
@@ -58,10 +58,20 @@ def _check_path(path, *, must_exist: bool, for_write: bool = False, suffix: str 
     if not isinstance(path, str) or not path.strip() or "\x00" in path:
         raise ToolError("E_INVALID_ARGS", "文件路径无效。", layer=LAYER, safe_to_fallback=True)
     full = os.path.abspath(path)
-    low = os.path.normcase(full)
-    for root in FORBIDDEN_ROOTS:
-        if low == root or low.startswith(root + os.sep):
-            raise ToolError("E_FORBIDDEN_PATH", "禁止访问系统目录或受保护目录下的文件。", layer=LAYER, safe_to_fallback=True)
+    # Check both the literal path and the symlink-resolved real path so a
+    # symlink into a protected root cannot bypass the guard.
+    candidates = [full]
+    try:
+        real = os.path.realpath(full)
+        if real != full:
+            candidates.append(real)
+    except Exception:
+        pass
+    for cand in candidates:
+        low = os.path.normcase(os.path.abspath(cand))
+        for root in FORBIDDEN_ROOTS:
+            if low == root or low.startswith(root + os.sep):
+                raise ToolError("E_FORBIDDEN_PATH", "禁止访问系统目录或受保护目录下的文件。", layer=LAYER, safe_to_fallback=True)
     if suffix and not full.lower().endswith(suffix.lower()):
         raise ToolError("E_INVALID_ARGS", f"文件路径必须以 {suffix} 结尾。", layer=LAYER, safe_to_fallback=True)
     if must_exist and not os.path.isfile(full):
@@ -283,8 +293,18 @@ def _register_write_undo(ctx, path: str, existed_before: bool, written_sha: str 
         if original_bytes is None:
             return  # 没有写入前的原始字节，无法安全撤销：不登记假的撤销
         bak_fd, bak_path = tempfile.mkstemp(prefix="ds_office_bak_", suffix=".tmp")
+        try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(bak_fd, 0o600)
+        except OSError:
+            pass
         with os.fdopen(bak_fd, "wb") as f:
             f.write(original_bytes)
+            try:
+                f.flush()
+                os.fsync(f.fileno())
+            except OSError:
+                pass
         orig_sha = hashlib.sha256(original_bytes).hexdigest()
 
         def undo_restore(p=path, b=bak_path, sha=orig_sha):
@@ -294,6 +314,11 @@ def _register_write_undo(ctx, path: str, existed_before: bool, written_sha: str 
                 tmp = p + ".undo_tmp"
                 with open(b, "rb") as src, open(tmp, "wb") as dst:
                     shutil.copyfileobj(src, dst)
+                    try:
+                        dst.flush()
+                        os.fsync(dst.fileno())
+                    except OSError:
+                        pass
                 os.replace(tmp, p)
                 ok = os.path.isfile(p) and _sha256_file(p) == sha
                 if ok:
@@ -469,28 +494,16 @@ def _office_sheet_write(args, ctx):
                 orig_bytes = _f.read()
         except OSError:
             orig_bytes = None
-    orig_bak = ""
-    if existed_before:
-        # Snapshot original bytes to a backup temp file before touching anything (used for undo).
-        orig_fd, orig_bak = tempfile.mkstemp(prefix="ds_office_orig_", suffix=".tmp")
-        with os.fdopen(orig_fd, "wb") as dst, open(path, "rb") as src:
-            shutil.copyfileobj(src, dst)
 
     if sys.platform == "darwin":
         import macos_office
         try:
             res = macos_office.sheet_write(path, columns, [list(r) for r in norm_rows], sheet_name=sheet_name)
         except Exception as exc:
-            if orig_bak and os.path.isfile(orig_bak):
-                try:
-                    os.remove(orig_bak)
-                except OSError:
-                    pass
             raise ToolError("E_SHEET_WRITE_FAILED", f"写入工作簿失败（{type(exc).__name__}）。",
                             layer=LAYER, safe_to_fallback=True) from exc
         sha = res["sha256"]
         size_b = res["size_bytes"]
-        # 不删备份：交给 _register_write_undo 注册撤销（与 Windows 路径一致）。
         _register_write_undo(ctx, path, existed_before, sha, original_bytes=orig_bytes)
         # output_schema 只允许 path/sheet_name/row_count/column_count/
         # size_bytes/sha256/app_used（columns 不在其中）
@@ -508,6 +521,22 @@ def _office_sheet_write(args, ctx):
         return _ok(data)
 
     progid_list = _candidate_progids(args.get("app") or "auto", "sheet")
+    # Windows path backup (kept identical to previous behaviour).
+    orig_bak = ""
+    if existed_before:
+        orig_fd, orig_bak = tempfile.mkstemp(prefix="ds_office_orig_", suffix=".tmp")
+        try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(orig_fd, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(orig_fd, "wb") as dst, open(path, "rb") as src:
+            shutil.copyfileobj(src, dst)
+            try:
+                dst.flush()
+                os.fsync(dst.fileno())
+            except OSError:
+                pass
     last_exc: Exception | None = None
     committed = False
     for progid in progid_list:
@@ -618,6 +647,11 @@ def _office_sheet_write(args, ctx):
                     os.remove(tmp_xlsx)
             except OSError:
                 pass
+    if orig_bak and os.path.isfile(orig_bak):
+        try:
+            os.remove(orig_bak)
+        except OSError:
+            pass
     raise ToolError("E_SHEET_WRITE_FAILED", f"写入工作簿失败（{type(last_exc).__name__}），目标文件未被覆盖或已完成清理。",
                     layer=LAYER, safe_to_fallback=not committed)
 
@@ -647,30 +681,45 @@ def _office_sheet_append(args, ctx):
         except Exception as exc:
             raise ToolError("E_SHEET_APPEND_FAILED", f"追加工作簿失败（{type(exc).__name__}）。",
                             layer=LAYER, safe_to_fallback=True) from exc
-        # output_schema 只允许 path/added/total_rows/size_bytes/app_used
-        added_n = int(res.get("appended_rows") or len(norm_rows))
-        # 与 Windows 路径一致：登记撤销，可把工作簿恢复成追加前的字节。
-        tctx = getattr(ctx, "task_ctx", None)
-        if tctx is not None:
-            def undo_append(p=path, b=orig_bytes, s=orig_sha):
-                try:
-                    tmp_u = p + ".undo_tmp"
-                    with open(tmp_u, "wb") as dst:
-                        dst.write(b)
-                    os.replace(tmp_u, p)
-                    ok = _sha256_file(p) == s
-                    return {"ok": ok, "verified": ok}
-                except Exception as exc:  # noqa: BLE001
-                    return {"ok": False, "error": str(exc)[:120]}
-            tctx.record_undo("恢复原工作簿内容", undo_append)
-        data = {
-            "path": path,
-            "added": added_n,
-            "total_rows": int(res.get("row_count") or 0),
-            "size_bytes": int(res.get("size_bytes") or 0),
-            "app_used": "openpyxl",
-        }
-        return _ok(data)
+        # File bytes are now committed: report committed side effect and no fallback.
+        try:
+            # output_schema 只允许 path/added/total_rows/size_bytes/app_used
+            added_n = int(res.get("appended_rows") or len(norm_rows))
+            # 与 Windows 路径一致：登记撤销，可把工作簿恢复成追加前的字节。
+            tctx = getattr(ctx, "task_ctx", None)
+            if tctx is not None:
+                def undo_append(p=path, b=orig_bytes, s=orig_sha):
+                    try:
+                        tmp_u = p + ".undo_tmp"
+                        with open(tmp_u, "wb") as dst:
+                            dst.write(b)
+                            try:
+                                dst.flush()
+                                os.fsync(dst.fileno())
+                            except OSError:
+                                pass
+                        os.replace(tmp_u, p)
+                        ok = _sha256_file(p) == s
+                        return {"ok": ok, "verified": ok}
+                    except Exception as exc:  # noqa: BLE001
+                        return {"ok": False, "error": str(exc)[:120]}
+                tctx.record_undo("恢复原工作簿内容", undo_append)
+            total_rows = int(res.get("total_rows") or 0)
+            if not total_rows:
+                # row_count only counts data rows (excluding header).
+                total_rows = int(res.get("row_count") or 0) + 1
+            data = {
+                "path": path,
+                "added": added_n,
+                "total_rows": total_rows,
+                "size_bytes": int(res.get("size_bytes") or 0),
+                "app_used": "openpyxl",
+            }
+            return _ok(data)
+        except Exception as exc:
+            raise ToolError("E_SHEET_APPEND_FAILED",
+                            f"追加已写入但收尾登记失败（{type(exc).__name__}）。",
+                            layer=LAYER, safe_to_fallback=False) from exc
     progid_list = _candidate_progids("auto", "sheet")
     last_exc: Exception | None = None
     committed = False
@@ -736,20 +785,39 @@ def _verify_sheet_append(args, env, vctx):
         size_ok = os.path.isfile(path) and os.path.getsize(path) == data.get("size_bytes")
         checks.append({"name": "size", "ok": size_ok})
         if sys.platform == "darwin":
-            # macOS：用 openpyxl 独立回读最后一行，核对追加结果（不走 Windows COM）。
+            # macOS：用 openpyxl 独立回读最后几行，逐格核对追加内容（不走 Windows COM）。
             content_ok = False
             detail = ""
             if size_ok:
                 try:
                     import macos_office
                     res = macos_office.sheet_read(path)
-                    last_row = int(res.get("row_count") or 0)
+                    got_rows = res.get("rows") or []
+                    last_row = int(res.get("total_rows") or 0)
+                    if not last_row:
+                        last_row = int(res.get("row_count") or 0) + 1
                     added = int(data.get("added") or 0)
-                    expr = [[_norm_value(_cell_for_write(c)) for c in (list(r)[:1] or [None])]
-                            for r in (args.get("rows") or [])]
-                    got = (res.get("rows") or [])[max(0, last_row - added):] if added else []
-                    content_ok = last_row == int(data.get("total_rows") or 0) and len(got) == added
-                    detail = "" if content_ok else f"追加回读核对不一致：last_row={last_row} 期望 {data.get('total_rows')}"
+                    raw_rows = args.get("rows") or []
+                    if added:
+                        if len(raw_rows) < added:
+                            detail = "追加参数行数与回读不一致"
+                        got_tail = got_rows[max(0, len(got_rows) - added):]
+                        mismatch = []
+                        for i, r in enumerate(raw_rows[:added]):
+                            if i >= len(got_tail):
+                                mismatch.append(i)
+                                continue
+                            got_norm = [_norm_value(c) for c in got_tail[i]]
+                            exp_norm = [_norm_value(_cell_for_write(c)) for c in r]
+                            if got_norm != exp_norm:
+                                mismatch.append(i)
+                        content_ok = (last_row == int(data.get("total_rows") or 0)
+                                      and len(got_tail) == added and not mismatch)
+                        if not content_ok and not detail:
+                            detail = (f"追加回读核对不一致：last_row={last_row} "
+                                      f"期望 {data.get('total_rows')}，mismatch={mismatch[:5]}")
+                    else:
+                        content_ok = True
                 except Exception as exc:  # noqa: BLE001
                     detail = f"追加回读失败：{type(exc).__name__}"
             checks.append({"name": "append_readback", "ok": content_ok})
@@ -811,18 +879,26 @@ def _office_doc_write(args, ctx):
         except Exception as exc:
             raise ToolError("E_DOC_WRITE_FAILED", f"写入 Word 文档失败（{type(exc).__name__}）。",
                             layer=LAYER, safe_to_fallback=True) from exc
-        # output_schema 只允许 path/block_count/char_count/size_bytes/sha256/app_used
-        _register_write_undo(ctx, path, existed_before, str(res.get("sha256") or ""),
-                             original_bytes=orig_backup)
-        data = {
-            "path": path,
-            "block_count": len(blocks),
-            "char_count": sum(len(b["text"]) for b in blocks),
-            "size_bytes": res["size_bytes"],
-            "sha256": res["sha256"],
-            "app_used": "python-docx",
-        }
-        return _ok(data)
+        # 文件字节已落盘：后续异常必须标记为已提交且不可回退。
+        try:
+            # output_schema 只允许 path/block_count/char_count/size_bytes/sha256/app_used
+            _register_write_undo(ctx, path, existed_before, str(res.get("sha256") or ""),
+                                 original_bytes=orig_backup)
+            data = {
+                "path": path,
+                "block_count": len(blocks),
+                "char_count": sum(len(b["text"]) for b in blocks),
+                "size_bytes": res["size_bytes"],
+                "sha256": res["sha256"],
+                "app_used": "python-docx",
+            }
+            if ctx.task_ctx is not None:
+                ctx.task_ctx.set_slot("last_text", "\n".join(str(b.get("text") or "") for b in blocks)[:200000])
+            return _ok(data)
+        except Exception as exc:
+            raise ToolError("E_DOC_WRITE_FAILED",
+                            f"文档已写入但收尾登记失败（{type(exc).__name__}）。",
+                            layer=LAYER, safe_to_fallback=False) from exc
 
     progid_list = _candidate_progids(args.get("app") or "auto", "doc")
     last_exc: Exception | None = None

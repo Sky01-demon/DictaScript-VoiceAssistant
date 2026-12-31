@@ -94,13 +94,16 @@ def _download_with_fallback(urls: list[str], dest: Path, label: str) -> str:
 
 
 def _verify_file(path: Path, name: str, *, strict_sha: bool = True) -> bool:
-    """校验文件 SHA-256。
+    """校验文件存在、非空且 SHA-256 与锁定值一致（fail-closed）。
 
-    默认 fail-closed：哈希不符直接报错，绝不接受被替换/损坏的模型文件。
-    strict_sha 参数保留仅为兼容旧调用方，不再用于放宽校验。
+    - 文件不存在 / 0 字节：直接抛错（绝不把空文件当成功）；
+    - 哈希不符：直接抛错；
+    - strict_sha 参数保留仅为兼容旧调用方，不再用于放宽校验。
     """
     if not path.is_file() or path.stat().st_size == 0:
-        return False
+        raise RuntimeError(
+            f"{name}: 文件不存在或为空（{path}），拒绝视为已就绪。"
+        )
     got = sha256_file(path)
     exp = EXPECTED_SHA256.get(name)
     if exp and got == exp:
@@ -120,12 +123,21 @@ def ensure_models(out_dir: Path = DEFAULT_OUT, *, force: bool = False, strict_sh
     for name in ("model.int8.onnx", "tokens.txt", "silero_vad.onnx"):
         target = out_dir / name
         if not force and target.is_file() and target.stat().st_size > 0:
-            if _verify_file(target, name, strict_sha=strict_sha):
-                continue
+            try:
+                if _verify_file(target, name, strict_sha=strict_sha):
+                    continue
+            except RuntimeError:
+                # 已有文件哈希不符：删除后重新下载，绝不保留坏文件。
+                try:
+                    target.unlink()
+                except OSError:
+                    pass
         need.append(name)
 
     if not need:
         print(f"All models already present in {out_dir}", flush=True)
+        for name in EXPECTED_SHA256:
+            _verify_file(out_dir / name, name, strict_sha=strict_sha)
         return {k: out_dir / k for k in EXPECTED_SHA256}
 
     # Try direct file downloads first (avoids downloading the ~900MB fp32 model inside the tar.bz2)
@@ -137,6 +149,10 @@ def ensure_models(out_dir: Path = DEFAULT_OUT, *, force: bool = False, strict_sh
                 need.remove(name)
             except Exception as exc:
                 print(f"  [warn] direct download for {name} failed: {exc}", flush=True)
+                try:
+                    (out_dir / name).unlink()
+                except OSError:
+                    pass
 
     # Fallback: official sherpa-onnx release tarball if model.int8.onnx or tokens.txt still missing
     if any(n in need for n in ("model.int8.onnx", "tokens.txt")):
@@ -150,13 +166,18 @@ def ensure_models(out_dir: Path = DEFAULT_OUT, *, force: bool = False, strict_sh
                     if base in ("model.int8.onnx", "tokens.txt") and base in need:
                         src = tf.extractfile(member)
                         if src is not None:
-                            with (out_dir / base).open("wb") as dst:
+                            dest = out_dir / base
+                            with dest.open("wb") as dst:
                                 shutil.copyfileobj(src, dst)
-                            _verify_file(out_dir / base, base, strict_sha=strict_sha)
+                            _verify_file(dest, base, strict_sha=strict_sha)
                             need.remove(base)
 
     if need:
         raise RuntimeError(f"Missing model files after download: {need}")
+
+    # Final gate: ensure ALL expected files exist, are non-empty, and hash-match.
+    for name in EXPECTED_SHA256:
+        _verify_file(out_dir / name, name, strict_sha=strict_sha)
 
     print(f"==> Models ready in {out_dir}", flush=True)
     return {k: out_dir / k for k in EXPECTED_SHA256}
@@ -166,9 +187,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Download SenseVoiceSmall int8 + Silero VAD offline models.")
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT, help="Destination directory (default: models/sensevoice-int8)")
     parser.add_argument("--force", action="store_true", help="Re-download even if files already exist")
-    parser.add_argument("--strict-sha", action="store_true", help="Fail if SHA-256 differs from third-party-models/README.md")
+    parser.add_argument("--strict-sha", action="store_true",
+                        help="Compatibility flag only: SHA-256 is always verified (fail-closed).")
     args = parser.parse_args(argv)
-    ensure_models(args.out_dir, force=args.force, strict_sha=args.strict_sha)
+    ensure_models(args.out_dir, force=args.force, strict_sha=True)
     return 0
 
 

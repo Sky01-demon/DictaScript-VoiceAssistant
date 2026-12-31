@@ -354,7 +354,7 @@ def set_clipboard_text(text: str) -> bool:
     if IS_MACOS:
         try:
             import subprocess
-            proc = subprocess.run(["pbcopy"], input=str(text).encode("utf-8"), capture_output=True, timeout=5)
+            proc = subprocess.run(["/usr/bin/pbcopy"], input=str(text).encode("utf-8"), capture_output=True, timeout=5)
             return proc.returncode == 0
         except Exception:
             return False
@@ -385,7 +385,7 @@ def get_clipboard_text() -> str:
     if IS_MACOS:
         try:
             import subprocess
-            proc = subprocess.run(["pbpaste"], capture_output=True, timeout=5)
+            proc = subprocess.run(["/usr/bin/pbpaste"], capture_output=True, timeout=5)
             if proc.returncode == 0:
                 return proc.stdout.decode("utf-8", errors="replace")
         except Exception:

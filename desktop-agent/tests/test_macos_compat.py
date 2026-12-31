@@ -198,7 +198,8 @@ class MacOSCompatTests(unittest.TestCase):
             ares = tools_office._office_sheet_append({"path": xlsx, "rows": [["王五", 92]]}, ctx)
             self.assertTrue(ares["ok"])
             # schema 字段是 total_rows（row_count 会被 additionalProperties:false 拒绝）
-            self.assertEqual(ares["data"]["total_rows"], 3)
+            # total_rows 与 Windows 一致：物理最后非空行（含表头）。
+            self.assertEqual(ares["data"]["total_rows"], 4)
             self.assertEqual(ares["data"]["added"], 1)
             rres = tools_office._office_sheet_read({"path": xlsx}, ctx)
             self.assertTrue(rres["ok"])

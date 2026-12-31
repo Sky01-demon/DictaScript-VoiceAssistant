@@ -75,7 +75,7 @@ def run_osascript(script: str, timeout: float = 10.0) -> tuple[int, str, str]:
         return 1, "", "osascript 仅在 macOS 上可用"
     try:
         proc = subprocess.run(
-            ["osascript", "-e", script],
+            ["/usr/bin/osascript", "-e", script],
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -92,6 +92,6 @@ def open_path_in_os(target: str) -> None:
     if IS_WINDOWS:
         os.startfile(target)  # type: ignore[attr-defined]
     elif IS_MACOS:
-        subprocess.Popen(["open", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.Popen(["/usr/bin/open", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
         subprocess.Popen(["xdg-open", target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

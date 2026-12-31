@@ -183,7 +183,7 @@ def pick_wav() -> str | None:
     if not _IS_WINDOWS:
         import subprocess
         script = 'POSIX path of (choose file with prompt "选择 WAV 音频")'
-        proc = subprocess.run(['osascript', '-e', script], capture_output=True, text=True, timeout=300)
+        proc = subprocess.run(['/usr/bin/osascript', '-e', script], capture_output=True, text=True, timeout=300)
         if proc.returncode != 0:
             return None
         out = (proc.stdout or '').strip()

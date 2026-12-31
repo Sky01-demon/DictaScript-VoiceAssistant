@@ -10,12 +10,20 @@ Only used on macOS (sys.platform == "darwin"); Windows Win32/UIA paths remain
 """
 from __future__ import annotations
 
+import re
 import subprocess
+import sys
 import time
 from typing import Any
 
-import Quartz
-import ApplicationServices as AS
+try:
+    import Quartz  # type: ignore
+    import ApplicationServices as AS  # type: ignore
+    _AX_AVAILABLE = True
+except Exception:  # noqa: BLE001 - Windows/CI without PyObjC must import cleanly
+    Quartz = None
+    AS = None
+    _AX_AVAILABLE = False
 
 ACCESSIBILITY_SETTINGS_URL = (
     "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
@@ -88,6 +96,8 @@ _MAC_KEYCODES: dict[str, int] = {
 
 def is_accessibility_trusted(*, prompt: bool = False) -> bool:
     """Return True if the current process has macOS Accessibility permission."""
+    if not _AX_AVAILABLE or AS is None:
+        return False
     try:
         if prompt and hasattr(AS, "AXIsProcessTrustedWithOptions"):
             opts = {AS.kAXTrustedCheckOptionPrompt: True}
@@ -152,13 +162,30 @@ def _ax_rect(elem: Any) -> list[int]:
     return [0, 0, 0, 0]
 
 
+_AX_PASSWORD_NAME_HINTS = re.compile(
+    r"(password|passwd|passcode|passphrase|secret|pin|token|密码|口令|密钥)",
+    re.IGNORECASE,
+)
+
+
 def _ax_is_password(elem: Any, role: str = "") -> bool:
+    """Detect password fields from subrole/role and descriptive attributes.
+
+    Note we deliberately only look at metadata (subrole/role/placeholder/help/
+    description/title) — never at AXValue — so the value itself is never read.
+    """
     try:
         subrole = str(_ax_attr(elem, "AXSubrole") or "")
         if "Secure" in subrole or "Password" in subrole:
             return True
         if "Secure" in role or "Password" in role:
             return True
+        if subrole == "AXSecureTextField":
+            return True
+        for attr in ("AXPlaceholderValue", "AXHelp", "AXDescription", "AXTitle"):
+            text = _ax_attr(elem, attr)
+            if isinstance(text, str) and _AX_PASSWORD_NAME_HINTS.search(text):
+                return True
     except Exception:
         pass
     return False
@@ -219,6 +246,8 @@ def _ax_elem_brief(elem: Any, *, include_ref: bool = False) -> dict[str, Any] | 
 
 def list_windows_macos(*, include_minimized: bool = True) -> list[dict[str, Any]]:
     """Enumerate macOS windows via Quartz CGWindowListCopyWindowInfo."""
+    if not _AX_AVAILABLE or Quartz is None:
+        return []
     opts = (
         Quartz.kCGWindowListExcludeDesktopElements
         if include_minimized
@@ -243,6 +272,13 @@ def list_windows_macos(*, include_minimized: bool = True) -> list[dict[str, Any]
             bw = int(round(float(bounds.get("Width", 0) or 0)))
             bh = int(round(float(bounds.get("Height", 0) or 0)))
             onscreen = bool(w.get("kCGWindowIsOnscreen", False))
+            alpha = float(w.get("kCGWindowAlpha", 1.0) or 0.0)
+            if alpha <= 0:
+                # Hidden/minimized windows report alpha 0; keep them when asked.
+                if not include_minimized:
+                    continue
+            if bw <= 0 or bh <= 0:
+                continue
             if not include_minimized and not onscreen:
                 continue
             out.append({
@@ -274,6 +310,8 @@ def window_info_macos(hwnd: int) -> dict[str, Any] | None:
 
 def foreground_window_macos() -> dict[str, Any] | None:
     """Return the frontmost normal application window on macOS."""
+    if not _AX_AVAILABLE or Quartz is None:
+        return None
     try:
         from AppKit import NSWorkspace
         front = NSWorkspace.sharedWorkspace().frontmostApplication()
@@ -282,9 +320,12 @@ def foreground_window_macos() -> dict[str, Any] | None:
         front_pid = 0
     wins = list_windows_macos(include_minimized=False)
     if front_pid:
-        for w in wins:
-            if w["pid"] == front_pid:
-                return w
+        cands = [w for w in wins if w["pid"] == front_pid]
+        if cands:
+            # Prefer the window with the most visible area (frontmost normal window).
+            best = max(cands, key=lambda w: (w["rect"][2] - w["rect"][0]) * (w["rect"][3] - w["rect"][1]))
+            return best
+        return None
     return wins[0] if wins else None
 
 
@@ -292,49 +333,95 @@ def pid_for_hwnd(hwnd: int) -> int:
     info = window_info_macos(hwnd)
     if info:
         return int(info["pid"])
-    fg = foreground_window_macos()
-    return int(fg["pid"]) if fg else 0
+    return 0
+
+
+def _ax_windows_for_pid(pid: int) -> list[Any]:
+    if not _AX_AVAILABLE or AS is None or pid <= 0:
+        return []
+    app_el = AS.AXUIElementCreateApplication(int(pid))
+    wins = _ax_attr(app_el, "AXWindows")
+    try:
+        return list(wins) if wins else []
+    except Exception:
+        return []
+
+
+def _match_ax_window_by_hwnd(hwnd: int, info: dict[str, Any] | None) -> Any:
+    """Return the unique AXWindow for a live hwnd, or None if not unique.
+
+    Fail-closed: when an alive hwnd's window cannot be uniquely identified among
+    the process' AXWindows (no title match, or duplicate titles), return None so
+    callers never silently operate on a different window.
+    """
+    if not info or not _AX_AVAILABLE or AS is None:
+        return None
+    target_title = str(info.get("title") or "")
+    rect = info.get("rect") or [0, 0, 0, 0]
+    try:
+        rl, rt, rr, rb = [int(v) for v in rect]
+    except Exception:
+        rl = rt = rr = rb = 0
+    pid = int(info.get("pid") or 0)
+    wins = _ax_windows_for_pid(pid)
+    if not wins:
+        return None
+    if target_title:
+        exact = [w for w in wins if str(_ax_attr(w, "AXTitle") or "") == target_title]
+        if len(exact) == 1:
+            return exact[0]
+        if len(exact) > 1:
+            # Duplicate titles: disambiguate by bounds if exactly one matches.
+            by_rect = []
+            for w in exact:
+                wl, wt, wr, wb = _ax_rect(w)
+                if (abs(wl - rl) <= 8 and abs(wt - rt) <= 8
+                        and abs(wr - rr) <= 8 and abs(wb - rb) <= 8):
+                    by_rect.append(w)
+            if len(by_rect) == 1:
+                return by_rect[0]
+            return None
+        return None
+    # No title on the CGWindow row: only match when the bounds are unique.
+    # Never fall back to the focused window or the first window.
+    if rr > rl and rb > rt:
+        by_rect = []
+        for w in wins:
+            wl, wt, wr, wb = _ax_rect(w)
+            if (abs(wl - rl) <= 8 and abs(wt - rt) <= 8
+                    and abs(wr - rr) <= 8 and abs(wb - rb) <= 8):
+                by_rect.append(w)
+        if len(by_rect) == 1:
+            return by_rect[0]
+    return None
 
 
 def _ax_root_for_window(hwnd: int, pid: int | None = None) -> tuple[Any, int]:
-    info = window_info_macos(hwnd) if hwnd else None
-    if hwnd and info is None:
-        # hwnd 已过期/不存在：绝不回退到前台应用或同 pid 的其它窗口 —— 那样会
-        # 静默操作到用户没指定的窗口。fail-closed 返回空根。
+    """Resolve (AXWindow, pid) for a CGWindowNumber.
+
+    Fail-closed for stale hwnds and for alive hwnds that cannot be matched
+    uniquely to an AXWindow. When ``hwnd`` is falsy (0) the caller only asked
+    for the app-level pid and the app element is returned.
+    """
+    if hwnd:
+        info = window_info_macos(hwnd)
+        if info is None:
+            # hwnd 已过期/不存在：绝不回退到前台应用或同 pid 的其它窗口 —— 那样会
+            # 静默操作到用户没指定的窗口。fail-closed 返回空根。
+            return None, 0
+        resolved_pid = int(info.get("pid") or 0)
+        if resolved_pid <= 0:
+            return None, 0
+        matched = _match_ax_window_by_hwnd(hwnd, info)
+        if matched is None:
+            return None, 0
+        return matched, resolved_pid
+    if not _AX_AVAILABLE or AS is None:
         return None, 0
-    resolved_pid = int(pid or (info["pid"] if info else 0) or pid_for_hwnd(hwnd))
+    resolved_pid = int(pid or 0)
     if resolved_pid <= 0:
         return None, 0
-    # 同一 pid 下的窗口：必须按 hwnd 对应的窗口匹配，匹配不到就不操作。
-    target_title = (info or {}).get("title", "")
-    _wins = _ax_attr(AS.AXUIElementCreateApplication(resolved_pid), "AXWindows")
-    if hwnd and _wins:
-        exact = [w for w in _wins if str(_ax_attr(w, "AXTitle") or "") == target_title]
-        if len(exact) == 1:
-            return exact[0], resolved_pid
-        if not exact and target_title:
-            matched = [w for w in _wins if target_title in str(_ax_attr(w, "AXTitle") or "")]
-            if len(matched) == 1:
-                return matched[0], resolved_pid
-        # 无法唯一确定 hwnd 对应窗口时，不在其余窗口里猜。
-    app_el = AS.AXUIElementCreateApplication(resolved_pid)
-    # Try to find the matching AXWindow by title or focused window
-    wins = _ax_attr(app_el, "AXWindows")
-    target_title = (info or {}).get("title", "")
-    if wins:
-        if target_title:
-            for w in wins:
-                wt = str(_ax_attr(w, "AXTitle") or "")
-                if wt and (wt == target_title or target_title in wt or wt in target_title):
-                    return w, resolved_pid
-        focused = _ax_attr(app_el, "AXFocusedWindow")
-        if focused is not None:
-            return focused, resolved_pid
-        return wins[0], resolved_pid
-    focused = _ax_attr(app_el, "AXFocusedWindow")
-    if focused is not None:
-        return focused, resolved_pid
-    return app_el, resolved_pid
+    return AS.AXUIElementCreateApplication(resolved_pid), resolved_pid
 
 
 def snapshot_ax_elements(
@@ -386,7 +473,7 @@ def snapshot_ax_elements(
 
 def element_at_position(x: int, y: int, *, pid: int | None = None) -> dict[str, Any] | None:
     """Return AXUIElement brief at screen coordinates (x, y)."""
-    if not is_accessibility_trusted(prompt=False):
+    if not _AX_AVAILABLE or AS is None or not is_accessibility_trusted(prompt=False):
         return None
     target = AS.AXUIElementCreateApplication(int(pid)) if pid else AS.AXUIElementCreateSystemWide()
     try:
@@ -496,10 +583,15 @@ def ax_invoke(
     target_name: str | None = None,
     automation_id: str | None = None,
     role: str | None = None,
-    index: int = 1,
+    index: int | None = None,
     timeout: float = 10.0,
 ) -> dict[str, Any]:
-    """Invoke a macOS AXUIElement via AXPress / AXConfirm / AXRaise (or center click)."""
+    """Invoke a macOS AXUIElement via AXPress / AXConfirm / AXRaise (or center click).
+
+    Ambiguity: when multiple controls match and ``index`` is not explicitly
+    given, return status ``ambiguous`` instead of silently picking the first.
+    Passing an explicit 1-based ``index`` selects that control.
+    """
     if not is_accessibility_trusted(prompt=False):
         return {"status": "no_permission", "guidance": accessibility_guidance()}
     matches = _find_matching_ax(
@@ -507,25 +599,26 @@ def ax_invoke(
     )
     if not matches:
         return {"status": "notfound"}
-    if len(matches) > 1 and index <= 0:
+    if len(matches) > 1 and index is None:
         return {"status": "ambiguous", "count": len(matches)}
     idx = max(0, min(len(matches) - 1, int(index or 1) - 1))
     chosen = matches[idx]
     elem = chosen.get("_ax_elem")
-    for action in ("AXPress", "AXConfirm", "AXRaise"):
-        try:
-            err = AS.AXUIElementPerformAction(elem, action)
-            if err == 0:
-                return {
-                    "status": "done",
-                    "method": f"ax_{action.lower()}",
-                    "state_ok": True,
-                    "target_name": chosen["name"],
-                    "role": chosen["role"],
-                    "rect": chosen["rect"],
-                }
-        except Exception:
-            continue
+    if _AX_AVAILABLE and AS is not None and elem is not None:
+        for action in ("AXPress", "AXConfirm", "AXRaise"):
+            try:
+                err = AS.AXUIElementPerformAction(elem, action)
+                if err == 0:
+                    return {
+                        "status": "done",
+                        "method": f"ax_{action.lower()}",
+                        "state_ok": True,
+                        "target_name": chosen["name"],
+                        "role": chosen["role"],
+                        "rect": chosen["rect"],
+                    }
+            except Exception:
+                continue
     # Fallback to CGEvent click at element center — only when the target window is
     # already frontmost (a blind click would otherwise land on whatever is on top).
     l, t, r, b = chosen["rect"]
@@ -553,7 +646,7 @@ def ax_set_text(
     target_name: str | None = None,
     automation_id: str | None = None,
     role: str | None = None,
-    index: int = 1,
+    index: int | None = None,
     clear_first: bool = True,
     press_enter: bool = False,
     timeout: float = 10.0,
@@ -573,11 +666,15 @@ def ax_set_text(
         )
     if not matches:
         return {"status": "notfound"}
+    if len(matches) > 1 and index is None:
+        return {"status": "ambiguous", "count": len(matches)}
     idx = max(0, min(len(matches) - 1, int(index or 1) - 1))
     chosen = matches[idx]
     if chosen.get("is_password"):
         return {"status": "password"}
     elem = chosen.get("_ax_elem")
+    if not _AX_AVAILABLE or AS is None or elem is None:
+        return {"status": "no_permission", "guidance": accessibility_guidance()}
     try:
         AS.AXUIElementSetAttributeValue(elem, "AXFocused", True)
         new_val = str(text)
@@ -601,6 +698,38 @@ def ax_set_text(
         }
     except Exception as exc:
         return {"status": "write_error", "exc": type(exc).__name__}
+
+
+def ax_window_rect(hwnd: int) -> list[int] | None:
+    """Return the window frame [l, t, r, b] from AX (or None when unavailable)."""
+    root, _pid = _ax_root_for_window(int(hwnd or 0))
+    if root is None or not _AX_AVAILABLE or AS is None:
+        return None
+    rect = _ax_rect(root)
+    if rect[2] <= rect[0] or rect[3] <= rect[1]:
+        return None
+    return rect
+
+
+def ax_move_resize_window(hwnd: int, x: int, y: int, width: int, height: int) -> dict[str, Any]:
+    """Move/resize the AX window for ``hwnd`` via AXPosition/AXSize, then read back."""
+    root, _pid = _ax_root_for_window(int(hwnd or 0))
+    if root is None or not _AX_AVAILABLE or AS is None:
+        return {"success": False, "error": "window_not_found"}
+    try:
+        pos = AS.AXValueCreate(AS.kAXValueCGPointType, Quartz.CGPoint(float(x), float(y)))
+        size = AS.AXValueCreate(AS.kAXValueCGSizeType,
+                                Quartz.CGSize(float(max(1, width)), float(max(1, height))))
+        e1 = AS.AXUIElementSetAttributeValue(root, "AXPosition", pos)
+        e2 = AS.AXUIElementSetAttributeValue(root, "AXSize", size)
+        rect = _ax_rect(root)
+        ok = (e1 == 0 and e2 == 0
+              and abs(rect[0] - int(x)) <= 4 and abs(rect[1] - int(y)) <= 4
+              and abs(rect[2] - (int(x) + max(1, int(width)))) <= 4
+              and abs(rect[3] - (int(y) + max(1, int(height)))) <= 4)
+        return {"success": bool(ok), "rect": rect, "e1": int(e1), "e2": int(e2)}
+    except Exception as exc:  # noqa: BLE001
+        return {"success": False, "error": type(exc).__name__}
 
 
 def ax_window_has_text(hwnd: int, needle: str, timeout: float = 6.0) -> bool:

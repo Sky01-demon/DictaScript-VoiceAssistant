@@ -68,22 +68,91 @@ def _norm_cell(v: Any) -> Any:
     return str(v)
 
 
-def _text_safe(v: Any) -> Any:
-    """让 '=' 开头的字符串保持为文本。
+_MACRO_EXTS = (".xlsm", ".xltm", ".xlam")
 
-    openpyxl 会把以 '=' 开头的字符串当作公式写入（cell.data_type='f'），
-    回读时变成公式而不是原文。加一个单引号前缀是 Excel 的文本转义约定。
+
+def _refuse_macro_format(path: str) -> None:
+    """Refuse macro-enabled Office formats before loading/saving.
+
+    openpyxl / python-docx silently drop VBA; saving would strip macros.
     """
-    if isinstance(v, str) and v.startswith("="):
-        return "'" + v
+    low = str(path).lower()
+    for ext in _MACRO_EXTS:
+        if low.endswith(ext):
+            raise ValueError(f"macOS 后端不支持保留 VBA 宏的 {ext} 文件读写")
+
+
+def _text_safe(v: Any) -> Any:
+    """No-op kept for call-site compatibility.
+
+    Text fidelity is handled by `_set_cell_value`: cells are explicitly typed
+    as strings (data_type='s'), so strings that start with '=' are never parsed
+    as formulas and the value itself is never mutated.
+    """
     return v
 
 
 def _text_unsafe(v: Any) -> Any:
-    """回读时撤销 _text_safe 的文本转义，返回用户写入的原始字符串。"""
-    if isinstance(v, str) and len(v) > 1 and v.startswith("'="):
-        return v[1:]
+    """No-op kept for compatibility (values are stored verbatim)."""
     return v
+
+
+def _set_cell_value(cell, v: Any) -> None:
+    """Write one value into an openpyxl cell without formula coercion.
+
+    - strings are always written as text (data_type='s'), so '=1+1' stays a
+      string and round-trips verbatim (no leading apostrophe is injected);
+    - numeric/bool/empty values keep normal typed behaviour.
+    """
+    if isinstance(v, str):
+        cell.value = v
+        cell.data_type = "s"
+        # Force Excel-style text quoting when the string would look like a
+        # formula, without mutating the stored value.
+        if v.startswith("="):
+            try:
+                cell.quotePrefix = True
+            except Exception:
+                pass
+    else:
+        cell.value = v
+
+
+def _write_rows(ws, start_row: int, rows: list[list[Any]]) -> int:
+    """Write ``rows`` starting at row ``start_row`` (1-based), cell by cell."""
+    r = start_row
+    for row in rows:
+        for c_idx, val in enumerate(row, start=1):
+            _set_cell_value(ws.cell(row=r, column=c_idx), val)
+        r += 1
+    return r
+
+
+def _atomic_save_wb(wb, path: str) -> None:
+    parent = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".ds_xlsx_", suffix=".xlsx", dir=parent)
+    try:
+        os.fchmod(fd, 0o600)
+        os.close(fd)
+        wb.save(tmp_path)
+        with open(tmp_path, "rb") as f:
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        os.replace(tmp_path, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
 
 
 def sheet_read(path: str, sheet_name: str | None = None, max_rows: int = 5000) -> dict[str, Any]:
@@ -108,7 +177,7 @@ def sheet_read(path: str, sheet_name: str | None = None, max_rows: int = 5000) -
                 # 还有更多行 —— 记下截断标志，别静默丢掉数据。
                 truncated = True
                 break
-            matrix.append([_text_unsafe(_norm_cell(c)) for c in row])
+            matrix.append([_norm_cell(c) for c in row])
         # Trim trailing completely empty rows
         while matrix and all(c is None or c == "" for c in matrix[-1]):
             matrix.pop()
@@ -119,6 +188,7 @@ def sheet_read(path: str, sheet_name: str | None = None, max_rows: int = 5000) -
                 "columns": [],
                 "rows": [],
                 "row_count": 0,
+                "total_rows": 0,
                 "truncated": truncated,
             }
         columns = [str(c) if c is not None else "" for c in matrix[0]]
@@ -132,6 +202,8 @@ def sheet_read(path: str, sheet_name: str | None = None, max_rows: int = 5000) -
             "columns": columns,
             "rows": data_rows,
             "row_count": len(data_rows),
+            # Physical last non-empty row including header (matches Windows UsedRange semantics).
+            "total_rows": len(matrix),
             "truncated": truncated,
         }
     finally:
@@ -144,26 +216,14 @@ def sheet_write(path: str, columns: list[Any], rows: list[list[Any]], sheet_name
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = sheet_name[:31] or "数据"
-    ws.append([_text_safe(_norm_cell(c)) for c in columns])
     col_n = len(columns)
+    all_rows: list[list[Any]] = [[_norm_cell(c) for c in columns]]
     for r in rows:
         padded = list(r)[:col_n] + [None] * max(0, col_n - len(r))
-        ws.append([_text_safe(_norm_cell(c)) for c in padded])
-
-    parent = os.path.dirname(os.path.abspath(path)) or "."
-    os.makedirs(parent, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(prefix=".ds_xlsx_", suffix=".xlsx", dir=parent)
-    os.close(fd)
+        all_rows.append([_norm_cell(c) for c in padded])
     try:
-        wb.save(tmp_path)
-        os.replace(tmp_path, path)
-    except Exception:
-        if os.path.exists(tmp_path):
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
-        raise
+        _write_rows(ws, 1, all_rows)
+        _atomic_save_wb(wb, path)
     finally:
         wb.close()
 
@@ -181,10 +241,9 @@ def sheet_write(path: str, columns: list[Any], rows: list[list[Any]], sheet_name
 def sheet_append(path: str, rows: list[list[Any]], sheet_name: str | None = None) -> dict[str, Any]:
     import openpyxl
 
-    # openpyxl 默认 load_workbook 丢弃 VBA，且 save 不能保留 .xlsm 宏；
+    # openpyxl 默认 load_workbook 丢弃 VBA，且 save 不能保留宏文件；
     # 这时必须显式拒绝，不能静默剥离宏。
-    if str(path).lower().endswith(".xlsm"):
-        raise ValueError("macOS 后端不支持保留 VBA 宏的 .xlsm 追加写入")
+    _refuse_macro_format(path)
 
     wb = openpyxl.load_workbook(path)
     try:
@@ -197,21 +256,17 @@ def sheet_append(path: str, rows: list[list[Any]], sheet_name: str | None = None
             # 而不是 wb.active —— 后者可能是任意被激活的 sheet。
             ws = wb[wb.sheetnames[0]]
         before_rows = max(0, ws.max_row - 1)
-        for r in rows:
-            ws.append([_text_safe(_norm_cell(c)) for c in r])
-        parent = os.path.dirname(os.path.abspath(path)) or "."
-        fd, tmp_path = tempfile.mkstemp(prefix=".ds_xlsx_", suffix=".xlsx", dir=parent)
-        os.close(fd)
-        try:
-            wb.save(tmp_path)
-            os.replace(tmp_path, path)
-        except Exception:
-            if os.path.exists(tmp_path):
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
-            raise
+        # Append after the physical last non-empty row (same as Windows).
+        start_row = int(ws.max_row) + 1 if ws.max_row else 1
+        # If the sheet is entirely empty (no header), append from row 1.
+        has_any = any(
+            c is not None for row in ws.iter_rows(min_row=1, max_row=max(1, ws.max_row), values_only=True)
+            for c in row
+        )
+        if not has_any:
+            start_row = 1
+        _write_rows(ws, start_row, [[_norm_cell(c) for c in r] for r in rows])
+        _atomic_save_wb(wb, path)
         after_rows = max(0, ws.max_row - 1)
         return {
             "path": path,
@@ -219,6 +274,7 @@ def sheet_append(path: str, rows: list[list[Any]], sheet_name: str | None = None
             "appended_rows": len(rows),
             "before_row_count": before_rows,
             "row_count": after_rows,
+            "total_rows": int(ws.max_row or 0),
             "size_bytes": os.path.getsize(path),
             "sha256": _sha256(path),
             "app_used": "macos.openpyxl",
@@ -252,10 +308,20 @@ def doc_write(path: str, blocks: list[dict[str, Any]]) -> dict[str, Any]:
     parent = os.path.dirname(os.path.abspath(path)) or "."
     os.makedirs(parent, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(prefix=".ds_docx_", suffix=".docx", dir=parent)
-    os.close(fd)
     try:
+        os.fchmod(fd, 0o600)
+        os.close(fd)
         doc.save(tmp_path)
+        with open(tmp_path, "rb") as f:
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
         os.replace(tmp_path, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
     except Exception:
         if os.path.exists(tmp_path):
             try:
@@ -275,6 +341,7 @@ def doc_write(path: str, blocks: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def doc_read(path: str, max_chars: int = 50000) -> dict[str, Any]:
+    _refuse_macro_format(path)
     ext = Path(path).suffix.lower()
     if ext == ".docx":
         import docx
