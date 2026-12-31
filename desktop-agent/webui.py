@@ -1695,6 +1695,7 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                               'mic_level': round(max(0., min(1., float(getattr(rec, 'level', 0.)))), 3),
                               'vad_phase': str(getattr(rec, 'vad_phase', 'idle'))}
                     if orb:
+                        sample['voice_tts_speaking'] = bool(self._tts_speaking)
                         for k in ('busy', 'voice_recording', 'voice_busy', 'phase', 'status_kind',
                                   'continuous', 'listening_paused'):
                             sample[k] = s.get(k)

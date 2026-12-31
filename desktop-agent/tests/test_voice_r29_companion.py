@@ -101,6 +101,20 @@ class CompanionTests(unittest.TestCase):
         api.state.update(voice_recording=False, voice_busy=True)
         self.assertIn('routes', api.get_state(api._voice_generation))
 
+    def test_mini_pulse_tracks_speech_start_and_completion(self):
+        api = self.api
+        api.state.update(mini=True, phase='done')
+        api.cfg['voice']['tts_enabled'] = True
+        with mock.patch('sapi_tts.speak', return_value=True) as speak:
+            api._maybe_tts('sample', api._continuous_epoch)
+        pulse = api.get_state('mini')
+        self.assertTrue(pulse['signal_only'])
+        self.assertIs(pulse['voice_tts_speaking'], True)
+        speak.call_args.kwargs['on_done']()
+        pulse = api.get_state('mini')
+        self.assertTrue(pulse['signal_only'])
+        self.assertIs(pulse['voice_tts_speaking'], False)
+
     def test_manual_recording_measures_real_levels_without_enabling_vad(self):
         rec = voice_input.MicRecorder(16000, .5, auto_stop=False)
         stream = mock.MagicMock()
