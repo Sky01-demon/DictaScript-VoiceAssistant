@@ -129,7 +129,11 @@ def capture(max_elements: int = 48, max_depth: int = 6, max_nodes: int = 700,
         actionable = bool(set(patterns) & _INTERACTIVE_PAT) or ct in _INTERACTIVE_CT
         visible = bool(node.get("enabled", True)) and not bool(node.get("offscreen", False))
         has_ident = bool(name.strip() or aid.strip())
-        if node.get("depth", 0) > 0 and actionable and visible and has_ident:
+        # macOS 的 AX 树节点没有 depth 字段（Windows UIA 树才有）；用 path 长度判断是否子节点。
+        _depth = node.get("depth")
+        if _depth is None:
+            _depth = len(node.get("path") or [])
+        if _depth > 0 and actionable and visible and has_ident:
             b = node.get("bounds") or {}
             if (b.get("width") or 0) > 0 and (b.get("height") or 0) > 0:
                 path = []

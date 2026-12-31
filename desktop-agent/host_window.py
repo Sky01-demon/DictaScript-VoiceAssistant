@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import ctypes as C
 import os
+import sys
 import threading
 from ctypes import wintypes as W
 from dataclasses import dataclass
 from functools import lru_cache
 
 
+_IS_WINDOWS = sys.platform == 'win32'
 _CLASS = 'DictaScript.Main'  # fixed by the Rust main window builder
 _LOCK = threading.Lock()
 
@@ -30,6 +32,8 @@ _bound: _Identity | None = None
 
 @lru_cache(maxsize=1)
 def _native():
+    if not _IS_WINDOWS:
+        raise OSError('host_window 原生宿主绑定仅支持 Windows')
     u = C.WinDLL('user32', use_last_error=True)
     for fn, result, args in (
         (u.IsWindow, W.BOOL, (W.HWND,)),
@@ -72,6 +76,9 @@ def _valid(bar: _Identity) -> bool:
 def bind(api, hwnd: int) -> None:
     """Pin a real, unowned top-level Tauri HWND. Never rebind on window loss."""
     global _bound
+    if not _IS_WINDOWS:
+        # macOS/其他平台没有 Win32 宿主窗口；不建立绑定，仅保留 hwnd 提示。
+        return
     # USER handles are 32-bit even on Win64. Reject bool, pseudo-handles,
     # broadcast and values that would alias a real HWND after truncation.
     if type(hwnd) is not int or not 1 < hwnd < 0xFFFFFFFD or hwnd == 0xFFFF:
@@ -172,7 +179,15 @@ class _OpenFileName(C.Structure):
 
 
 def pick_wav() -> str | None:
-    """Only the Windows dialog supplies a filename. No path from IPC."""
+    """Only the native dialog supplies a filename. No path from IPC."""
+    if not _IS_WINDOWS:
+        import subprocess
+        script = 'POSIX path of (choose file with prompt "选择 WAV 音频")'
+        proc = subprocess.run(['osascript', '-e', script], capture_output=True, text=True, timeout=300)
+        if proc.returncode != 0:
+            return None
+        out = (proc.stdout or '').strip()
+        return out or None
     owner = resolve()
     if not owner:
         raise RuntimeError('Voice window unavailable')

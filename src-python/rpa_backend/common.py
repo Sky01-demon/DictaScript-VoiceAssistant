@@ -4,8 +4,18 @@ from __future__ import annotations
 import ctypes
 import sys
 import time
-from ctypes import wintypes
 from typing import Optional
+
+IS_WINDOWS = sys.platform == 'win32'
+IS_MACOS = sys.platform == 'darwin'
+
+
+def _use_mac_input() -> bool:
+    """真实 macOS 运行走 CoreGraphics；单测 mock 了 user32 时仍走 Windows 路径。"""
+    return IS_MACOS and user32 is None
+
+# ctypes.wintypes 是纯 Python 类型定义，macOS 上也能导入（仅 Win32 *调用* 需要守卫）。
+from ctypes import wintypes
 
 if sys.platform == 'win32':
     user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -131,7 +141,8 @@ class InputRejected(OSError):
 
 
 def _input_error_detail() -> str:
-    code = ctypes.get_last_error()
+    getter = getattr(ctypes, "get_last_error", None)
+    code = getter() if callable(getter) else 0
     reason = "，系统拒绝访问，请检查目标窗口权限" if code == 5 else ""
     return f"GetLastError={code}{reason}"
 
@@ -147,7 +158,8 @@ def _send_inputs(items: list[INPUT]) -> int:
     # (a button release, a key, a click) did not happen and must not be
     # reported as success. Callers that own multi-step gestures still handle
     # cleanup on the raised error.
-    ctypes.set_last_error(0)
+    if hasattr(ctypes, "set_last_error"):
+        ctypes.set_last_error(0)
     sent = user32.SendInput(len(items), arr, size)
     if sent != len(items):
         error_type = InputRejected if sent == 0 else OSError
@@ -167,6 +179,10 @@ def _vk_input(vk: int, up: bool = False) -> INPUT:
 
 
 def press_vk(vk: int, hold_ms: int = 15) -> None:
+    if _use_mac_input():
+        from . import macos_ax
+        macos_ax.cg_press_vk(vk, hold_ms=hold_ms)
+        return
     # Down and up are separate strict sends. If the down was accepted but a
     # later failure occurs, always attempt the matching up so a key is not
     # left held (which could keep typing/repeating until the user intervenes).
@@ -185,6 +201,10 @@ def press_vk(vk: int, hold_ms: int = 15) -> None:
 
 def hotkey(vks: list[int]) -> None:
     """按顺序组合按键，例如 [VK_CONTROL, ord('A')]。"""
+    if _use_mac_input():
+        from . import macos_ax
+        macos_ax.cg_hotkey(vks)
+        return
     downs = [_vk_input(v) for v in vks]
     ups = [_vk_input(v, up=True) for v in reversed(vks)]
     try:
@@ -204,6 +224,10 @@ def hotkey(vks: list[int]) -> None:
 
 def type_text(text: str, interval_ms: int = 0) -> None:
     """用 Unicode 注入逐字输入（中文/emoji 都可靠，不依赖剪贴板与输入法）。"""
+    if _use_mac_input():
+        from . import macos_ax
+        macos_ax.cg_type_text(text, interval_ms=interval_ms)
+        return
     units = text.encode("utf-16-le")
     pairs: list[tuple[INPUT, INPUT]] = []
     for i in range(0, len(units), 2):
@@ -238,6 +262,10 @@ def type_text(text: str, interval_ms: int = 0) -> None:
 
 
 def mouse_move(x: int, y: int, *, strict: bool = False) -> None:
+    if _use_mac_input():
+        from . import macos_ax
+        macos_ax.cg_mouse_move(x, y)
+        return
     if strict:
         ctypes.set_last_error(0)
     moved = user32.SetCursorPos(int(x), int(y))
@@ -253,23 +281,37 @@ def mouse_move_to(x: int, y: int) -> None:
 
 def mouse_button_pressed(button: str) -> bool:
     """Only the high bit indicates current state; the low bit records a past press."""
+    if not IS_WINDOWS:
+        return False
     return bool(user32.GetAsyncKeyState(_MOUSE_VK[button]) & 0x8000)
 
 
 def mouse_down(button: str = "left") -> None:
     """Send only the button-down half of a click (for drag/hold gestures)."""
+    if _use_mac_input():
+        from . import macos_ax
+        macos_ax.cg_mouse_down(button)
+        return
     flag = _MOUSE_DOWN_FLAGS.get(str(button or "left").lower(), MOUSEEVENTF_LEFTDOWN)
     _send_inputs([INPUT(type=INPUT_MOUSE, u=_INPUTUNION(mi=MOUSEINPUT(0, 0, 0, flag, 0, 0)))])
 
 
 def mouse_up(button: str = "left") -> None:
     """Send only the button-up half (safe to call in a drag finally guard)."""
+    if _use_mac_input():
+        from . import macos_ax
+        macos_ax.cg_mouse_up(button)
+        return
     flag = _MOUSE_UP_FLAGS.get(str(button or "left").lower(), MOUSEEVENTF_LEFTUP)
     _send_inputs([INPUT(type=INPUT_MOUSE, u=_INPUTUNION(mi=MOUSEINPUT(0, 0, 0, flag, 0, 0)))])
 
 
 def mouse_click(x: int, y: int, button: str = "left", click_count: int = 1, interval_ms: int = 60) -> None:
     """在屏幕物理坐标点击（先移动光标，再按次数按下/抬起）。"""
+    if _use_mac_input():
+        from . import macos_ax
+        macos_ax.cg_mouse_click(x, y, button=button, click_count=click_count, interval_ms=interval_ms)
+        return
     button = (button or "left").lower()
     down_flag, up_flag = {
         "left": (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
@@ -295,6 +337,10 @@ def mouse_click(x: int, y: int, button: str = "left", click_count: int = 1, inte
 
 
 def mouse_wheel(delta: int, horizontal: bool = False) -> None:
+    if _use_mac_input():
+        from . import macos_ax
+        macos_ax.cg_mouse_wheel(delta, horizontal=horizontal)
+        return
     flag = MOUSEEVENTF_HWHEEL if horizontal else MOUSEEVENTF_WHEEL
     _send_inputs([INPUT(type=INPUT_MOUSE, u=_INPUTUNION(mi=MOUSEINPUT(0, 0, ctypes.c_uint32(delta).value, flag, 0, 0)))])
 
@@ -305,6 +351,13 @@ GMEM_MOVEABLE = 0x0002
 
 
 def set_clipboard_text(text: str) -> bool:
+    if IS_MACOS:
+        try:
+            import subprocess
+            proc = subprocess.run(["pbcopy"], input=str(text).encode("utf-8"), capture_output=True, timeout=5)
+            return proc.returncode == 0
+        except Exception:
+            return False
     data = ctypes.create_unicode_buffer(text)
     size = ctypes.sizeof(data)
     if not user32.OpenClipboard(None):
@@ -329,6 +382,15 @@ def set_clipboard_text(text: str) -> bool:
 
 
 def get_clipboard_text() -> str:
+    if IS_MACOS:
+        try:
+            import subprocess
+            proc = subprocess.run(["pbpaste"], capture_output=True, timeout=5)
+            if proc.returncode == 0:
+                return proc.stdout.decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        return ""
     if not user32.OpenClipboard(None):
         return ""
     try:

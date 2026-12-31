@@ -350,3 +350,28 @@ def check_before_press(action, x, y, points):
             raise Obstructed('画布已移动或被遮挡，请确认画布后再试。')
     elif bar and _overlaps((x, y, x, y), bar, margin=0):
         raise Obstructed('拖拽起点被语音浮窗遮挡，请先移开浮窗。')
+
+
+if sys.platform != "win32":
+    # macOS/其他平台没有 Win32 客户区/工作区/浮窗停放 API：整条画布守卫直接跳过，
+    # 不阻断拖拽动作，也绝不执行依赖 user32 的逻辑。
+    def root_at(x, y):  # noqa: D103
+        return 0
+
+    def bar_rect():  # noqa: D103
+        return None
+
+    def plan(action, size):  # noqa: D103
+        from actions import screen_size as current_screen_size
+        # 保留尺度检查（纯 Python，不依赖 Win32），其余停放逻辑因缺少 user32 跳过。
+        if tuple(int(v) for v in size) != tuple(int(v) for v in current_screen_size()):
+            raise Obstructed("屏幕像素尺度发生变化，未落笔；请松开缩放后重试。")
+        action.pop("_bar_shift", None)
+        action.pop("_bar_shift_active", None)
+        return action
+
+    def check_before_press(action, x, y, points):  # noqa: D103
+        return None
+
+    def restore_bar(action):  # noqa: D103
+        return True, ""

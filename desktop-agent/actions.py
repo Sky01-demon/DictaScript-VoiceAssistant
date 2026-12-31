@@ -14,6 +14,7 @@ import hashlib
 import json
 import math
 import re
+import sys
 import time
 import urllib.parse
 from typing import Any, Callable
@@ -52,6 +53,36 @@ OPEN_APP_PROCESS = {
     "explorer": ["explorer.exe"],
     "mspaint": ["mspaint.exe"],
 }
+# macOS：同一个白名单键名映射到系统自带应用包（指令与校验逻辑保持一致）。
+MAC_OPEN_APPS = {
+    "calc": "/System/Applications/Calculator.app",
+    "notepad": "/System/Applications/TextEdit.app",
+    "charmap": "/System/Applications/Utilities/Terminal.app",
+    "explorer": "/System/Library/CoreServices/Finder.app",
+    "mspaint": "/System/Applications/Preview.app",
+}
+MAC_OPEN_APP_PROCESS = {
+    "calc": ["Calculator"],
+    "notepad": ["TextEdit"],
+    "charmap": ["Terminal"],
+    "explorer": ["Finder"],
+    "mspaint": ["Preview"],
+}
+
+
+def _open_target(app_key: str) -> str:
+    """实际启动的可执行目标：Windows 用 .exe，macOS 用系统 .app 包。"""
+    if sys.platform == "darwin":
+        return MAC_OPEN_APPS.get(app_key, app_key)
+    return OPEN_APPS.get(app_key, app_key)
+
+
+def _open_process_names(app_key: str) -> list[str]:
+    if sys.platform == "darwin":
+        return MAC_OPEN_APP_PROCESS.get(app_key, [])
+    return OPEN_APP_PROCESS.get(app_key, [])
+
+
 DEFAULT_BLOCKED_HOTKEYS = {"win+r", "win+l", "win+x", "ctrl+alt+delete", "alt+f4", "ctrl+shift+esc", "win+s", "win+q"}
 _MOD_ORDER = ("ctrl", "alt", "shift", "win")
 _KEY_ALIASES = {"control": "ctrl", "option": "alt", "windows": "win", "cmd": "win", "super": "win",
@@ -554,7 +585,7 @@ def describe_action(a: dict[str, Any]) -> str:
     if name == "hotkey":
         return f"快捷键 {a.get('keys')}"
     if name == "open":
-        return f"打开白名单程序 {a.get('app')}（{OPEN_APPS.get(a.get('app'), '')}）"
+        return f"打开白名单程序 {a.get('app')}（{_open_target(str(a.get('app') or ''))}）"
     if name == 'app_launch':
         import app_launch
         label = app_launch._LABELS[a['app']]
@@ -1138,7 +1169,7 @@ _FRAME_TITLES = {
 
 def _app_window_matches(app: str, w: dict[str, Any]) -> bool:
     proc = str(w.get("processName") or "").lower()
-    allowed = {p.lower() for p in OPEN_APP_PROCESS.get(app, [])}
+    allowed = {p.lower() for p in _open_process_names(app)}
     if proc in allowed:
         return True
     # Windows 11 Calculator (and some packaged apps) expose the top-level frame
@@ -1683,7 +1714,7 @@ def execute_actions(actions: list[dict[str, Any]], controller: StopController | 
                     if not res["ok"]:
                         res["error_code"] = str((r or {}).get('error_code') or 'E_INPUT_REJECTED')
             elif name == "open":
-                exe = OPEN_APPS.get(a["app"], a["app"])
+                exe = _open_target(a["app"])
                 try:
                     active0 = windows.active_window()
                     before_hwnd = int((active0 or {}).get('hwnd') or 0) if isinstance(active0, dict) else 0

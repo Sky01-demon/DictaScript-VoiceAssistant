@@ -9,6 +9,10 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# 这些用例用 _FakeUser32 模拟 Windows user32 的 SetWindowPos/ShowWindow 语义；
+# 在 macOS 上 windows 模块走 AX 分支，Win32 断言不适用。
+_win_only = unittest.skipUnless(sys.platform == "win32", "Windows-only Win32 window semantics")
 REPO = ROOT.parent
 for path in (ROOT, REPO / "src-python"):
     if str(path) not in sys.path:
@@ -77,6 +81,7 @@ class _FakeUser32:
         return True
 
 
+@_win_only
 class WindowTransformSelectionTests(unittest.TestCase):
     def rows(self):
         return [
@@ -247,6 +252,7 @@ class CaptionShutdownTests(unittest.TestCase):
             caption2.close()
 
 
+@_win_only
 class WeChatScrollFallbackTests(unittest.TestCase):
     def test_scroll_fallback_only_clicks_after_a_new_row_snapshot(self):
         target = wx.Target(7, 8, 9, 10, "x", "qt51514qwindowicon", (100, 100, 1000, 700), 96)

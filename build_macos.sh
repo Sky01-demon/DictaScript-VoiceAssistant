@@ -72,6 +72,10 @@ rm -rf "$ROOT/build/DictaScript" "$ROOT/dist/DictaScript" "$ROOT/dist/DictaScrip
   --hidden-import rpa_backend.windows \
   --hidden-import rpa_backend.desktop_ops \
   --hidden-import rpa_backend.uia \
+  --hidden-import rpa_backend.macos_ax \
+  --hidden-import rpa_backend.platform_utils \
+  --hidden-import rpa_backend.procops \
+  --hidden-import rpa_backend.sysops \
   --hidden-import webview.platforms.cocoa \
   --hidden-import Quartz \
   --hidden-import sherpa_onnx \
@@ -83,5 +87,17 @@ rm -rf "$ROOT/build/DictaScript" "$ROOT/dist/DictaScript" "$ROOT/dist/DictaScrip
   --exclude-module uiautomation \
   --exclude-module pythonnet \
   "$ROOT/desktop-agent/webui.py"
+
+echo "==> Patching Info.plist privacy usage descriptions"
+PLIST="$ROOT/dist/DictaScript.app/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Delete :NSMicrophoneUsageDescription" "$PLIST" >/dev/null 2>&1 || true
+/usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string DictaScript 需要访问麦克风以录制你的语音指令。" "$PLIST"
+/usr/libexec/PlistBuddy -c "Delete :NSAppleEventsUsageDescription" "$PLIST" >/dev/null 2>&1 || true
+/usr/libexec/PlistBuddy -c "Add :NSAppleEventsUsageDescription string DictaScript 需要控制其他应用以执行自动化操作。" "$PLIST"
+/usr/libexec/PlistBuddy -c "Delete :NSAudioCaptureUsageDescription" "$PLIST" >/dev/null 2>&1 || true
+/usr/libexec/PlistBuddy -c "Add :NSAudioCaptureUsageDescription string DictaScript 需要采集系统音频以进行语音识别。" "$PLIST"
+
+echo "==> Re-signing bundle (ad-hoc)"
+codesign --force --deep --sign - "$ROOT/dist/DictaScript.app"
 
 echo "==> Built: $ROOT/dist/DictaScript.app"
