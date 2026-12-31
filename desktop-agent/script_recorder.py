@@ -7,6 +7,10 @@ titles, arbitrary labels and backend diagnostics are never stored in a session.
 """
 from __future__ import annotations
 
+import sys
+if sys.platform == 'darwin':
+    import macos_platform
+
 import hashlib
 import json
 import threading
@@ -42,7 +46,7 @@ def scripts_dir(paths: dict[str, Any]) -> Path:
     p = Path(d)
     if paths.get("root") and p.absolute().parent != Path(paths["root"]).absolute():
         raise ValueError("无效的录制目录。")
-    if p.absolute() != p.resolve():
+    if (macos_platform.is_redirected_path(p) if sys.platform == 'darwin' else p.absolute() != p.resolve()):
         raise ValueError("不能使用重定向的录制目录。")
     p.mkdir(parents=True, exist_ok=True)
     return p
@@ -63,7 +67,7 @@ def read_session(paths: dict[str, Any]) -> dict[str, Any] | None:
 
 def _read_session_nolock(paths: dict[str, Any]) -> dict[str, Any] | None:
     p = session_path(paths)
-    if not p.is_file() or p.resolve() != p.absolute() or p.stat().st_nlink != 1 or p.stat().st_size > _MAX_SESSION:
+    if not p.is_file() or (macos_platform.is_redirected_path(p) if sys.platform == 'darwin' else p.resolve() != p.absolute()) or p.stat().st_nlink != 1 or p.stat().st_size > _MAX_SESSION:
         return None
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
@@ -540,7 +544,7 @@ def finish_taken(paths: dict[str, Any], sess: dict[str, Any], *, backend_hint: s
         try:
             failed_dir = scripts_dir(paths) / "failed"
             failed_dir.mkdir(parents=True, exist_ok=True)
-            if failed_dir.absolute() != failed_dir.resolve(strict=True):
+            if (macos_platform.is_redirected_path(failed_dir, strict=True) if sys.platform == 'darwin' else failed_dir.absolute() != failed_dir.resolve(strict=True)):
                 raise ValueError("不能使用重定向的录制目录。")
             failed_path = failed_dir / f"{sid}.json"
             failed = dict(sess)
@@ -555,7 +559,7 @@ def finish_taken(paths: dict[str, Any], sess: dict[str, Any], *, backend_hint: s
     # index for UI / CLI list
     try:
         index = scripts_dir(paths) / "index.jsonl"
-        if index.absolute() != index.resolve() or (index.exists() and (not index.is_file() or index.stat().st_nlink != 1)):
+        if (macos_platform.is_redirected_path(index) if sys.platform == 'darwin' else index.absolute() != index.resolve()) or (index.exists() and (not index.is_file() or index.stat().st_nlink != 1)):
             return out
         with index.open("a", encoding="utf-8") as f:
             f.write(json.dumps({"id": sid, "name": sess.get("name"), "compiledAt": _now(),

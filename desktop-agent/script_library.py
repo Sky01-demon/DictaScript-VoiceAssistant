@@ -5,6 +5,10 @@ library never loads code, commands, arguments, paths or model output from a scri
 """
 from __future__ import annotations
 
+import sys
+if sys.platform == 'darwin':
+    import macos_platform
+
 import hashlib
 import json
 import secrets
@@ -37,7 +41,7 @@ def _root(paths):
     root = Path(paths["scripts"]) if paths.get("scripts") else Path(paths["root"]) / "scripts"
     if paths.get("root"):
         rt.require(root.absolute().parent == Path(paths["root"]).absolute())
-    rt.require(root.absolute() == root.resolve(strict=True))
+    rt.require((not macos_platform.is_redirected_path(root, strict=True)) if sys.platform == 'darwin' else root.absolute() == root.resolve(strict=True))
     return _plain(root, True)
 
 

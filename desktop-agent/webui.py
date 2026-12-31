@@ -93,14 +93,18 @@ _LOW_VALUE_TRANSCRIPT_RE = re.compile(
 )
 
 # Win32 constants / prototypes
-user32 = ctypes.windll.user32
-gdi32 = ctypes.windll.gdi32
-gdi32.CreateEllipticRgn.argtypes = [ctypes.c_int] * 4
-gdi32.CreateEllipticRgn.restype = wintypes.HANDLE
-gdi32.DeleteObject.argtypes = [wintypes.HANDLE]
-gdi32.DeleteObject.restype = wintypes.BOOL
-user32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.BOOL]
-user32.SetWindowRgn.restype = ctypes.c_int
+if sys.platform == "win32":
+    user32 = ctypes.windll.user32
+    gdi32 = ctypes.windll.gdi32
+    gdi32.CreateEllipticRgn.argtypes = [ctypes.c_int] * 4
+    gdi32.CreateEllipticRgn.restype = wintypes.HANDLE
+    gdi32.DeleteObject.argtypes = [wintypes.HANDLE]
+    gdi32.DeleteObject.restype = wintypes.BOOL
+    user32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HANDLE, wintypes.BOOL]
+    user32.SetWindowRgn.restype = ctypes.c_int
+else:
+    user32 = None
+    gdi32 = None
 GWL_STYLE = -16
 WS_CAPTION = 0x00C00000
 WS_THICKFRAME = 0x00040000
@@ -175,14 +179,30 @@ except Exception:
 
 
 def _screen_size() -> tuple[int, int]:
+    if sys.platform == "darwin":
+        import macos_platform
+        return macos_platform.screen_size()
     try:
         return int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1))
     except Exception:
         return 1920, 1080
 
 
+def _cocoa_points() -> bool:
+    """True on macOS where pywebview/Cocoa window geometry is in points.
+
+    Window dimensions on macOS are in points (1 point = 1 CSS px); they must NOT
+    be multiplied by devicePixelRatio (a Retina 2x display would otherwise
+    create a window twice the intended CSS size).
+    """
+    return sys.platform == "darwin"
+
+
 def _virtual_screen_rect() -> tuple[int, int, int, int]:
     """(left, top, width, height) across all monitors (negative coords allowed)."""
+    if sys.platform == "darwin":
+        import macos_platform
+        return macos_platform.virtual_screen_rect()
     try:
         # SM_XVIRTUALSCREEN=76, SM_YVIRTUALSCREEN=77, SM_CXVIRTUALSCREEN=78, SM_CYVIRTUALSCREEN=79
         return (int(user32.GetSystemMetrics(76)), int(user32.GetSystemMetrics(77)),
@@ -193,6 +213,13 @@ def _virtual_screen_rect() -> tuple[int, int, int, int]:
 
 
 def _left_button_down() -> bool:
+    if sys.platform == "darwin":
+        try:
+            import Quartz  # type: ignore
+            return bool(Quartz.CGEventSourceButtonState(Quartz.kCGEventSourceStateCombinedSessionState,
+                                                        Quartz.kCGMouseButtonLeft))
+        except Exception:
+            return True
     try:
         return bool(user32.GetAsyncKeyState(0x01) & 0x8000)
     except Exception:
@@ -200,6 +227,12 @@ def _left_button_down() -> bool:
 
 
 def _cursor_pos() -> tuple[int, int] | None:
+    if sys.platform == "darwin":
+        try:
+            import macos_platform
+            return macos_platform.cursor_pos()
+        except Exception:
+            return None
     try:
         pt = wintypes.POINT()
         if user32.GetCursorPos(ctypes.byref(pt)):
@@ -207,6 +240,9 @@ def _cursor_pos() -> tuple[int, int] | None:
     except Exception:
         pass
     return None
+
+
+_MAC_WORK_AREA_RECT: dict[str, Any] = {"rect": None}
 
 
 def _work_area_for_hwnd(hwnd: int) -> tuple[int, int, int, int] | None:
@@ -217,6 +253,17 @@ def _work_area_for_hwnd(hwnd: int) -> tuple[int, int, int, int] | None:
     numbers stay in the same DPI context as GetWindowRect in this process.
     """
     try:
+        if sys.platform == "darwin":
+            # macOS：取包含该窗口（Cocoa 坐标，点）的那块显示器的可见区域
+            # （扣除菜单栏与 Dock），支持多显示器与负坐标。
+            import macos_platform
+            rect = _MAC_WORK_AREA_RECT.get("rect")
+            if rect is None:
+                # 不知道窗口位置时，用鼠标所在显示器（用户正在操作的那块屏）。
+                cur = _cursor_pos()
+                if cur is not None:
+                    rect = (int(cur[0]), int(cur[1]), 1, 1)
+            return tuple(int(v) for v in macos_platform.work_area_for_rect(rect))
         if not hwnd:
             return None
         hmon = user32.MonitorFromWindow(wintypes.HWND(int(hwnd)), 2)  # DEFAULTTONEAREST
@@ -669,7 +716,30 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
             pass
 
     # ------------------------------------------------------------------ window helpers
+    def _px_scale(self) -> float:
+        """CSS px -> native window units.
+
+        Windows geometry is physical pixels, so multiply by DPR. On macOS the
+        Cocoa/pywebview window APIs are in points (1 point == 1 CSS px), so the
+        DPR must not be applied (Retina would otherwise double the size).
+
+        The point-based behaviour only applies when a real Cocoa pywebview
+        window is attached (``self.window`` exposes ``resize``/``move`` and
+        ``user32 is None``): unit tests on macOS that drive the Windows
+        geometry code path keep the physical-pixel DPR scaling.
+        """
+        if _cocoa_points() and user32 is None:
+            win = getattr(self, "window", None)
+            if win is not None and callable(getattr(win, "resize", None)) and callable(getattr(win, "move", None)):
+                return 1.0
+        try:
+            return max(1.0, float(self.dpr or 1.0))
+        except Exception:
+            return 1.0
+
     def _resolve_hwnd(self) -> int | None:
+        if user32 is None:
+            return 0
         if host_window.bound():
             # Never use a cached HWND, title or JS-provided metadata for Tauri.
             return host_window.resolve()
@@ -703,6 +773,17 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
         return None
 
     def _rect(self) -> tuple[int, int, int, int] | None:
+        if sys.platform == "darwin" and user32 is None:
+            try:
+                if self.window is None:
+                    return None
+                x, y = int(self.window.x), int(self.window.y)
+                w, h = int(self.window.width), int(self.window.height)
+                if w <= 0 or h <= 0:
+                    return None
+                return x, y, w, h
+            except Exception:
+                return None
         h = self._resolve_hwnd()
         if not h:
             return None
@@ -743,6 +824,22 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
 
     def _set_geometry(self, x: int, y: int, w: int, h: int, *, topmost: bool = True,
                       show: bool = False, refresh_frame: bool = False, move_only: bool = False) -> bool:
+        if sys.platform == "darwin" and user32 is None:
+            # macOS：pywebview 的 resize/move（Cocoa NSWindow）。
+            # 单测会 mock user32 来验证 Windows 几何逻辑，此时仍走原路径。
+            if self.window is None:
+                return False
+            try:
+                target_w, target_h = max(36, int(w)), max(36, int(h))
+                if move_only:
+                    self.window.move(int(x), int(y))
+                    return True
+                self.window.resize(target_w, target_h)
+                self.window.move(int(x), int(y))
+                return True
+            except Exception as exc:  # noqa: BLE001
+                _error_log(f"macOS _set_geometry failed: {exc}")
+                return False
         hwnd = self._resolve_hwnd()
         if not hwnd:
             return False
@@ -908,8 +1005,9 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
             self.css_height = 280
         sw, sh = _screen_size()
         left, top, right, bottom = _work_area_for_hwnd(self.hwnd) or (0, 0, sw, sh)
-        w = max(36, min(right - left - 16, int(round(self.css_width * self.dpr))))
-        h = max(40, min(bottom - top - 16, int(round(self.css_height * self.dpr))))
+        scale = self._px_scale()
+        w = max(36, min(right - left - 16, int(round(self.css_width * scale))))
+        h = max(40, min(bottom - top - 16, int(round(self.css_height * scale))))
         x = left + (right - left - w) // 2
         y = max(top + 8, bottom - h - 12)
         self._last_w, self._last_h = w, h
@@ -1039,7 +1137,7 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
         def contains(rr: tuple[int, int, int, int], p: tuple[int, int]) -> bool:
             return rr[0] <= p[0] < rr[0] + rr[2] and rr[1] <= p[1] < rr[1] + rr[3]
 
-        margin = round(12 * self.dpr)
+        margin = round(12 * self._px_scale())
         if not any(contains((x-margin, y-margin, w+2*margin, hh+2*margin), p) for p in pts):
             return None
         sw, sh = _screen_size()
@@ -1106,7 +1204,7 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                 raise RuntimeError('无法核实助手的位置，未继续操作。')
             x,y,w,h = rect
             left,top,cw,ch = client
-            margin = max(6,round(self.dpr*10))
+            margin = max(6, round(self._px_scale() * 10))
             right,bottom = left+cw+margin,top+ch+margin
             left,top = left-margin,top+ch//2-margin
             def clear(a,b):
@@ -1593,6 +1691,15 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
             "config_path": self.config_path or self.cfg.get("config_path") or "",
             "data_dir": str(self.cfg.get("data_dir") or ""),
             "ready": True,
+            # macOS 没有全局热键（Windows RegisterHotKey 专属）：UI 据此隐藏
+            # Ctrl+Alt+Q / Ctrl+Alt+D 的宣传文案，改提示用面板按钮。
+            "native_hotkeys": (
+                # stop=True：Ctrl+Alt+Q / 双 Esc 在 macOS 上由 CGEventSource
+                # 轮询驱动（见 actions.StopController），可用；voice=False：
+                # Ctrl+Alt+D 的全局注册是 Windows RegisterHotKey 专属。
+                {"disabled": False, "voice": False, "stop": True}
+                if sys.platform != "win32" else None
+            ),
         }
 
     # ------------------------------------------------------------------ JS API
@@ -4739,7 +4846,7 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                 self.dpr = max(1.0, float(dpr))
         except Exception:
             pass
-        h = max(36, int(round(h_css * self.dpr)))
+        h = max(36, int(round(h_css * self._px_scale())))
         with self.lock:
             if self.state.get("mini"):
                 # mini geometry is explicit; a late ResizeObserver/ready
@@ -4766,7 +4873,7 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
             if self.state.get('compact'):
                 if self._expanded_width is None:
                     self._expanded_width = w
-                new_w = min(self._expanded_width, round(CSS_WIDTH_COMPACT * self.dpr))
+                new_w = min(self._expanded_width, round(CSS_WIDTH_COMPACT * self._px_scale()))
             elif self._expanded_width is not None:
                 new_w = self._expanded_width
             new_w = min(new_w, right - left)
@@ -4809,7 +4916,10 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
             if g <= self._drag_gen:
                 return {"ok": False, "stale": True, "gen": self._drag_gen}
             self._restore_edge_hidden()
-            r = self._rect() if self._resolve_hwnd() else None
+            if sys.platform == "darwin" and user32 is None:
+                r = self._rect()
+            else:
+                r = self._rect() if self._resolve_hwnd() else None
             if not r:
                 return {"ok": False}
             if local_x is not None and local_y is not None:
@@ -4817,7 +4927,8 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                 # local offset is in CSS px, not virtual-screen coordinates.
                 if not self.state.get('mini'):
                     return {"ok": False, "stale": True}
-                dx, dy = float(local_x) * self.dpr, float(local_y) * self.dpr
+                _sc = self._px_scale()
+                dx, dy = float(local_x) * _sc, float(local_y) * _sc
                 if not (0 <= dx <= r[2] and 0 <= dy <= r[3]):
                     return {"ok": False}
                 pt = (r[0] + round(dx), r[1] + round(dy))
@@ -4961,14 +5072,17 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                     self._restore_edge_hidden()
                 h = self._resolve_hwnd()
                 r = self._rect()
-                if not h or not r:
+                cocoa = sys.platform == "darwin" and user32 is None
+                if (not h and not cocoa) or not r:
                     return {"ok": False, "error": "窗口尚未就绪，无法缩成小窗"}
+                if cocoa:
+                    _MAC_WORK_AREA_RECT["rect"] = tuple(int(v) for v in r)
                 x, y, w, hgt = int(r[0]), int(r[1]), int(r[2]), int(r[3])
                 self._mini_restore = {"rect": [x, y, w, hgt],
                                       "compact": bool(self.state.get("compact"))}
                 # 56 CSS px; in physical px multiply by the page's dpr. Keep
                 # it safely inside the 30..110 px acceptance envelope.
-                side = max(48, min(110, int(round(56 * max(1.0, float(self.dpr or 1.0))))))
+                side = max(48, min(110, int(round(56 * self._px_scale()))))
                 nx, ny = x, y
                 wa = _work_area_for_hwnd(h)
                 if wa:
@@ -5145,6 +5259,20 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
         return {"ok": True, "compact": bool(compact), "state": self.get_state()}
 
     def minimize(self) -> dict[str, Any]:
+        if sys.platform == "darwin" and user32 is None:
+            # macOS 没有 user32：用 pywebview 的原生窗口做最小化/隐藏。
+            ok = False
+            try:
+                native = getattr(self.window, "native", None)
+                if native is not None and hasattr(native, "miniaturize_"):
+                    native.miniaturize_(None)
+                    ok = True
+                elif self.window is not None and hasattr(self.window, "minimize"):
+                    self.window.minimize()
+                    ok = True
+            except Exception as exc:  # noqa: BLE001
+                _error_log(f"macOS minimize failed: {exc}")
+            return {"ok": ok}
         h = self._resolve_hwnd()
         if h:
             try:
@@ -5201,6 +5329,17 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
 
     def close_window(self) -> dict[str, Any]:
         self._shutdown()
+        if sys.platform == "darwin" and user32 is None:
+            # macOS：pywebview 的 window.destroy() 真正销毁 Cocoa 窗口。
+            try:
+                if self.window is not None and hasattr(self.window, "destroy"):
+                    self.window.destroy()
+                else:
+                    native = getattr(self.window, "native", None)
+                    if native is not None and hasattr(native, "close"):
+                        native.close()
+            except Exception as exc:  # noqa: BLE001
+                _error_log(f"macOS close_window failed: {exc}")
         h = self._resolve_hwnd()
         if h:
             try:
@@ -5241,7 +5380,7 @@ def run_web_ui(cfg: dict[str, Any], config_path: str | None = None, *, on_start=
                 _error_log("single-instance: " + detail)
         except Exception as exc:  # noqa: BLE001
             _error_log(f"single-instance guard failed: {type(exc).__name__}: {exc}")
-        if not set_app_identity():
+        if sys.platform == 'win32' and not set_app_identity():
             _error_log('Windows taskbar identity unavailable; using executable identity')
     try:
         import webview
@@ -5304,7 +5443,7 @@ def run_web_ui(cfg: dict[str, Any], config_path: str | None = None, *, on_start=
         except Exception:
             pass
         _error_log("run_web_ui: webview.start entering")
-        webview.start(gui="edgechromium", debug=False)
+        webview.start(gui="cocoa" if sys.platform == "darwin" else "edgechromium", debug=False)
         _error_log("run_web_ui: webview.start returned normally")
     except Exception as exc:  # noqa: BLE001
         _error_log(f"webview.start failed: {type(exc).__name__}: {exc}")

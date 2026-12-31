@@ -1,8 +1,10 @@
 """The small, closed DictaScript instruction set, shared by GUI and Python export.
 
-This module is also copied verbatim into the generated replay.py. It only imports
-the standard library. The caller supplies trusted Windows services, never a module
-name, filename, event handler, selector program or executable from a recording.
+This module is also copied verbatim into the generated replay.py. At top level it
+only imports the standard library (macOS-only helpers such as host_window and
+rpa_backend.macos_ax are imported lazily inside _mac_control). The caller supplies
+trusted platform services, never a module name, filename, event handler, selector
+program or executable from a recording.
 """
 from __future__ import annotations
 
@@ -10,6 +12,7 @@ import ctypes
 import os
 import re
 import subprocess
+import sys
 import time
 import unicodedata
 from pathlib import Path
@@ -378,7 +381,9 @@ def _launch(step, stop, windows):
         hits = [w for w in windows.list_windows() if w.get("pid") and w.get("processName", "").lower() in
                 {p.name.lower() for p in paths} and _image(w["pid"]) in paths]
         require(len(hits) == 1 and not stop(), "未找到唯一可切换的应用窗口。")
-        windows.activate(hits[0]["hwnd"])
+        act_res = windows.activate(hits[0]["hwnd"])
+        if sys.platform == "darwin" and isinstance(act_res, dict) and act_res.get("activated") is False:
+            raise Refused("未能确认目标窗口已到前台，已停止。")
     else:
         if step["action"] == "open":
             # A still-foreground editor from before CreateProcess is not a
@@ -424,10 +429,68 @@ class Player:
         self.identity = identity
         return app
 
+    def _mac_control(self, step, text, windows, uia, focus_id=None):
+        """macOS：走 uia 的公开 API（内部桥接 AXUIElement）。"""
+        deadline = time.monotonic() + 4.5
+        target = step.get("target") or {}
+        kind = step["action"]
+        require(not self.stop() and time.monotonic() < deadline, "已停止或控件验证超时。")
+        hwnd, pid, app = self.identity
+        # 与 Windows 回放一致的守卫：前台窗口必须仍是本次回放锁定的外部窗口，
+        # 不能是助手自身；并重新核对前台身份与目标控件。
+        require(windows is not None and hasattr(windows, "active_window"),
+                "无法核实前台窗口，已停止。")
+        self.foreground(windows, target if isinstance(target, dict) and "app" in target else None)
+        cur_hwnd, cur_pid, _cur_app = self.identity
+        require(int(cur_hwnd) == int(hwnd) and int(cur_pid) == int(pid), "前台窗口已变化，已停止。")
+        try:
+            import host_window as _host_window
+        except Exception:
+            raise Refused("无法核实前台窗口，已停止。")
+        live_pid = getattr(windows, "_window_pid", None)
+        window = {"hwnd": int(hwnd), "pid": int(pid)}
+        try:
+            external_ok = bool(_host_window.external(window, live_pid if callable(live_pid) else None))
+        except Exception:
+            external_ok = False
+        require(external_ok and not _host_window.is_self(int(pid), int(hwnd)),
+                "目标窗口已变化或属于助手，已停止。")
+        desc = {"window": window, "path": target.get("path") or [], "strict": True}
+        try:
+            from rpa_backend import macos_ax as _max
+            el, _root, _wi = _max._resolve_element(desc)
+            info = _max._ax_info(el, with_patterns=False, hwnd=int(hwnd))
+        except Exception:
+            raise Refused("无法核实目标控件，已停止。")
+        el_pid = int(info.get("processId") or 0)
+        require(el_pid == int(pid) and not _host_window.is_self(el_pid, int(hwnd)),
+                "目标控件不属于当前前台窗口或属于助手，已停止。")
+        require(bool(info.get("enabled", True)) and not info.get("offscreen"), "控件不可用或为密码框。")
+        if kind in ("type", "settext"):
+            require(not info.get("isPassword"), "控件不可用或为密码框。")
+        if self.check_target:
+            self.check_target(step, str(info.get("name") or ""), str(info.get("automationId") or ""))
+        require(not self.stop() and time.monotonic() < deadline, "已停止或控件验证超时。")
+        if kind in ("type", "settext"):
+            require(app in EDITORS, "仅支持在已核实的编辑器输入。")
+            res = uia.set_value(desc, text, activate=False)
+            require(bool(res.get("ok")), "控件写入失败，已停止。")
+            require(bool(res.get("value_matched")), "写入后未能确认内容，不会重复写入。")
+            return None
+        method = "invoke" if kind == "press" else str(step.get("method") or "invoke")
+        res = uia.pattern_action(desc, method, activate=False)
+        require(bool(res.get("ok")), "控件拒绝操作，已停止。")
+        return None
+
     def _control(self, step, text, windows, uia, focus_id=None):
         deadline = time.monotonic() + 4.5
         target = step.get("target")
         kind = step["action"]
+        # 只在真正的 macOS 后端（无 Windows UIA 对象）时走 AX 分支；单测用 fake
+        # uia 模块验证 Windows 逻辑时仍走原路径。
+        _gate = getattr(uia, "_use_mac_ax", None)
+        if sys.platform == "darwin" and callable(_gate) and _gate() is True:
+            return self._mac_control(step, text, windows, uia, focus_id)
 
         def ready():
             require(not self.stop() and time.monotonic() < deadline, "已停止或控件验证超时。")

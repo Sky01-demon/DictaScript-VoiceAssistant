@@ -42,7 +42,7 @@ def icon_ico_path() -> Path:
 
 def apply_window_icon(hwnd: int) -> bool:
     """Set WM_SETICON big/small on a top-level window (taskbar/Alt+Tab icon)."""
-    if not hwnd:
+    if sys.platform != "win32" or not hwnd:
         return False
     ico = icon_ico_path()
     if not ico.is_file():

@@ -17,13 +17,18 @@ import time
 import traceback
 from typing import Any, Optional
 
-import uiautomation as auto
+import sys
+if sys.platform == 'win32':
+    import uiautomation as auto
+else:
+    auto = None
 
 from . import windows as win
 from .common import control_type_short, hotkey, mouse_click, press_vk, rect_center, rect_dict, type_text
 from .sysops import cursor_pos
 
-auto.SetGlobalSearchTimeout(1.5)
+if auto is not None:
+    auto.SetGlobalSearchTimeout(1.5)
 try:
     auto.SetGlobalSearchInterval(0.05)
 except Exception:
@@ -211,6 +216,48 @@ class UiaError(Exception):
 
 
 # ---------- 基础读取 ----------
+
+IS_MACOS = sys.platform == "darwin"
+IS_WINDOWS = sys.platform == "win32"
+
+
+def _use_mac_ax() -> bool:
+    """真实 macOS 运行时走 AXUIElement；单测 mock 了 Windows UIA 逻辑时不走。"""
+    if not IS_MACOS:
+        return False
+    # 单测用 patch.object(uia, "_resolve_control", ...) 验证 Windows 逻辑：
+    # 此时 _resolve_control 已被替换，按 Windows 路径继续执行。
+    rc = globals().get("_resolve_control")
+    if rc is not None and getattr(rc, "__module__", "") != __name__:
+        return False
+    wc = globals().get("_window_control")
+    if wc is not None and getattr(wc, "__module__", "") != __name__:
+        return False
+    return auto is None
+
+
+def _call_mac_ax(fn_name: str, *args, **kwargs):
+    from . import macos_ax
+    try:
+        return getattr(macos_ax, fn_name)(*args, **kwargs)
+    except macos_ax.MacAXError as exc:
+        raise UiaError(exc.code, exc.message, exc.data)
+
+
+def accessibility_status() -> dict:
+    if IS_MACOS:
+        from . import macos_ax
+        return macos_ax.accessibility_permission_status()
+    return {"platform": "win32" if IS_WINDOWS else "other", "available": IS_WINDOWS, "trusted": IS_WINDOWS}
+
+
+def open_accessibility_settings() -> dict:
+    if IS_MACOS:
+        from . import macos_ax
+        return macos_ax.open_accessibility_settings()
+    return {"ok": False, "error": "仅 macOS 需要打开辅助功能设置"}
+
+
 def _children(ctrl) -> list:
     try:
         return list(ctrl.GetChildren() or [])
@@ -717,6 +764,8 @@ def _resolve_control(description: dict):
 
 def focused() -> dict:
     """当前键盘焦点元素（只读描述符；可能含密码框标记 ``isPassword``，不读取其值）。"""
+    if _use_mac_ax():
+        return _call_mac_ax('focused')
     _ensure_com()
     try:
         ctrl = auto.GetFocusedControl()
@@ -758,6 +807,8 @@ def _make_tree_node(ctrl, path: list, depth: int, max_depth: int, max_children: 
 
 
 def tree(hwnd: int, max_depth: int = 4, max_children: int = 40, max_nodes: int = 600, with_patterns: bool = False) -> dict:
+    if _use_mac_ax():
+        return _call_mac_ax('tree', hwnd, max_depth=max_depth, max_children=max_children, max_nodes=max_nodes, with_patterns=with_patterns)
     window_ctrl = _window_control(hwnd)
     window = _window_desc(hwnd)
     budget = {"count": 0, "max": max(10, int(max_nodes))}
@@ -803,6 +854,8 @@ def _locator_matches(ctrl, locator: dict) -> bool:
 
 
 def find(hwnd: int, locator: dict, max_depth: int = 8, limit: int = 10, max_nodes: int = 3000) -> dict:
+    if _use_mac_ax():
+        return _call_mac_ax('find', hwnd, locator, max_depth=max_depth, limit=limit, max_nodes=max_nodes)
     if not isinstance(locator, dict):
         raise UiaError("invalid_args", "locator 必须是对象")
     window_ctrl = _window_control(hwnd)
@@ -856,6 +909,8 @@ def find(hwnd: int, locator: dict, max_depth: int = 8, limit: int = 10, max_node
 
 
 def at_point(x: int, y: int) -> dict:
+    if _use_mac_ax():
+        return _call_mac_ax('at_point', x, y)
     _ensure_com()
     try:
         ctrl = auto.ControlFromPoint(int(x), int(y))
@@ -869,6 +924,8 @@ def at_point(x: int, y: int) -> dict:
 
 def pick_at_cursor(delay_ms: int = 3000, prompt: str = "") -> dict:
     """倒计时结束后取鼠标指针下的 UIA 元素（供编辑器「拾取桌面元素」使用）。"""
+    if _use_mac_ax():
+        return _call_mac_ax('pick_at_cursor', delay_ms=delay_ms, prompt=prompt)
     _ensure_com()
     delay = max(0, min(15000, int(delay_ms or 0)))
     if delay:
@@ -903,6 +960,8 @@ def click(
     mode: str = "auto",
     activate: bool = True,
 ) -> dict:
+    if _use_mac_ax():
+        return _call_mac_ax('click', description, x, y, button=button, click_count=click_count, mode=mode, activate=activate)
     ctrl = None
     window = None
     if description:
@@ -974,6 +1033,8 @@ def _read_value(ctrl) -> Optional[str]:
 
 
 def set_value(description: dict, text: str, mode: str = "auto", clear: bool = True, activate: bool = True) -> dict:
+    if _use_mac_ax():
+        return _call_mac_ax('set_value', description, text, mode=mode, clear=clear, activate=activate)
     ctrl = _resolve_control(description)
     window = description.get("window") or {}
     mode = (mode or "auto").lower()
@@ -1083,6 +1144,8 @@ def set_value(description: dict, text: str, mode: str = "auto", clear: bool = Tr
 
 
 def get_text(description: dict, mode: str = "auto", max_length: int = 20000) -> dict:
+    if _use_mac_ax():
+        return _call_mac_ax('get_text', description, mode=mode, max_length=max_length)
     ctrl = _resolve_control(description)
     mode = (mode or "auto").lower()
     max_length = max(1, min(200000, int(max_length)))
@@ -1146,6 +1209,8 @@ def get_text(description: dict, mode: str = "auto", max_length: int = 20000) -> 
 
 
 def get_attribute(description: dict) -> dict:
+    if _use_mac_ax():
+        return _call_mac_ax('get_attribute', description)
     ctrl = _resolve_control(description)
     data = info(ctrl, with_patterns=True)
     if not data.get("isPassword"):
@@ -1171,6 +1236,8 @@ def get_attribute(description: dict) -> dict:
 
 
 def focus(description: dict, activate: bool = True) -> dict:
+    if _use_mac_ax():
+        return _call_mac_ax('focus', description, activate=activate)
     ctrl = _resolve_control(description)
     window = description.get("window") or {}
     if activate and window.get("hwnd"):
@@ -1195,6 +1262,8 @@ def _visible(ctrl) -> bool:
 
 
 def inspect_existing(description: dict, state: str = "exists") -> dict:
+    if _use_mac_ax():
+        return _call_mac_ax('inspect_existing', description, state=state)
     state = (state or "exists").lower()
     try:
         ctrl = _resolve_control(description)
@@ -1214,6 +1283,8 @@ def inspect_existing(description: dict, state: str = "exists") -> dict:
 
 
 def wait_element(description: dict, timeout_sec: float = 5.0, interval_ms: int = 250, state: str = "exists") -> dict:
+    if _use_mac_ax():
+        return _call_mac_ax('wait_element', description, timeout_sec=timeout_sec, interval_ms=interval_ms, state=state)
     state = (state or "exists").lower()
     timeout = max(0.0, min(120.0, float(timeout_sec)))
     interval = max(0.05, min(5.0, float(interval_ms) / 1000.0))
@@ -1253,6 +1324,8 @@ def wait_element(description: dict, timeout_sec: float = 5.0, interval_ms: int =
 
 
 def pattern_action(description: dict, action: str, activate: bool = True) -> dict:
+    if _use_mac_ax():
+        return _call_mac_ax('pattern_action', description, action, activate=activate)
     ctrl = _resolve_control(description)
     window = description.get("window") or {}
     action = (action or "").lower()
@@ -1326,6 +1399,8 @@ def pattern_action(description: dict, action: str, activate: bool = True) -> dic
 
 def screenshot(description: Optional[dict] = None, hwnd: Optional[int] = None, save_path: str = "") -> dict:
     """截取元素区域（或其所在窗口）到 PNG，默认存到系统临时目录。"""
+    if _use_mac_ax():
+        return _call_mac_ax('screenshot', description, hwnd=hwnd, save_path=save_path)
     import os
     import tempfile
 

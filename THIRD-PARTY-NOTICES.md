@@ -11,6 +11,26 @@
 - NumPy、sherpa-onnx、sherpa-onnx-core、ONNX Runtime、sounddevice、PortAudio、webrtcvad-wheels、CFFI 和 pycparser：本机语音处理、音频和原生接口。各包及其捆绑组件的许可分别适用。
 - SenseVoiceSmall / FunASR、Silero VAD 的模型及词表不纳入源码版本控制，也不自动下载。原生发布包内的模型文件及其声明位于 `third-party-models/`：SenseVoiceSmall int8 ONNX 来自 FunAudioLLM/SenseVoice（经 sherpa-onnx 导出），受 FunASR 模型开源协议 v1.1 约束，须保留来源、作者与模型名称；Silero VAD 受 MIT 许可约束。模型权利独立于推理框架，不随项目 Apache-2.0 许可重新授权。
 
+## macOS 构建新增组件
+
+macOS 分支（`feat/macos-support`）使用以下额外组件，许可各自适用：
+
+- **PyObjC**（MIT）：`requirements-macos.txt` 锁定并引用以下 8 个包（`pyobjc-core` 及 7 个 framework 包）——
+  `pyobjc-core`、`pyobjc-framework-Cocoa`、`pyobjc-framework-Quartz`、
+  `pyobjc-framework-ApplicationServices`、`pyobjc-framework-CoreText`、
+  `pyobjc-framework-Security`（Keychain 主密钥 `SecItemAdd`/`SecItemCopyMatching`）、
+  `pyobjc-framework-UniformTypeIdentifiers` 与 `pyobjc-framework-WebKit`。
+  用于 AXUIElement、CGWindowList、CGEvent、NSRunningApplication 等原生桥接及 Keychain 访问。
+- **python-docx**（MIT）与 **lxml**（BSD-3-Clause）、**et-xmlfile**（MIT）：macOS Office 读写。
+- **openpyxl**（MIT）：Excel 工作簿读写（替代 Windows COM）。
+- **sherpa-onnx** 与本地 SenseVoice/Silero 模型：与 Windows 版同源，模型许可见
+  `third-party-models/`（FunASR 模型开源协议 v1.1、Silero VAD MIT）。
+- 打包：PyInstaller（GPL 及 bootloader 例外条款）。产物为 **arm64 单架构**。
+
+`requirements-macos.txt` 为带 `--hash` 的锁定文件（由 uv pip compile 生成，
+`pip install --require-hashes` 可校验）。打包脚本会把 `LICENSE`、`NOTICE`、
+`THIRD-PARTY-NOTICES.md` 及模型许可文本一起放入 `.app` 的 `Resources/licenses/`。
+
 ## 工具与核查范围
 
 - 原生版使用 Nuitka（AGPLv3 及适用的 Nuitka Runtime Library Exception），兼容版使用 PyInstaller（GPL 及 bootloader 等指定部分的例外条款）。Playwright 和 Node 只用于开发回归，不是产品运行依赖。

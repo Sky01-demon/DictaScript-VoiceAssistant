@@ -8,6 +8,7 @@ existing topmost window (without taking keyboard focus) and exits.
 from __future__ import annotations
 
 import ctypes
+import sys
 import time
 from ctypes import wintypes
 from app_icon import VOICE_APP_ID, VOICE_NAME
@@ -19,6 +20,9 @@ _HANDLE: int = 0
 
 def acquire_gui_instance(name: str = MUTEX_NAME) -> tuple[bool, str]:
     """Return (is_first_instance, detail). Keeps the mutex handle alive in-process."""
+    if sys.platform != "win32":
+        import macos_platform
+        return macos_platform.acquire_gui_lock(name)
     global _HANDLE
     try:
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -44,6 +48,9 @@ def acquire_gui_instance(name: str = MUTEX_NAME) -> tuple[bool, str]:
 
 def notify_existing_instance(title: str = VOICE_NAME, wait_s: float = 2.5) -> bool:
     """Show the existing topmost window without activating it. Returns found."""
+    if sys.platform != "win32":
+        import macos_platform
+        return macos_platform.notify_existing_app(title)
     try:
         u32 = ctypes.windll.user32
         u32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]

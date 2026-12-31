@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 import socket
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -13,9 +14,14 @@ from urllib.parse import urlsplit
 
 import dictascript_dpapi
 
-APP_DIR = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "DictaScript"
+if sys.platform == "darwin":
+    import macos_platform as _macos_platform
+    APP_DIR = _macos_platform.get_app_dir()
+    DEFAULT_DATA_DIR = _macos_platform.get_data_dir()
+else:
+    APP_DIR = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "DictaScript"
+    DEFAULT_DATA_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "DictaScript" / "data"
 DEFAULT_CONFIG_PATH = APP_DIR / "settings.json"
-DEFAULT_DATA_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "DictaScript" / "data"
 
 DEFAULTS: dict[str, Any] = {
     # v3: voice defaults to the local SenseVoice small ASR model (much more
@@ -261,7 +267,7 @@ def secure_cloud_url(value: str) -> str:
 def validate_key(value: str) -> str:
     if not isinstance(value, str) or len(value) > 4096 or any(not 32 < ord(c) < 127 for c in value):
         raise ConfigError("API Key 格式不正确，不能包含空白字符或换行。")
-    if value == "***" or value.startswith("dpapi:"):
+    if value == "***" or value.startswith(("dpapi:", "keychain:")):
         raise ConfigError("请填写真实的 API Key，或留空保留已保存的密钥。")
     return value
 
@@ -291,7 +297,8 @@ def _transform_keys(cfg: dict, *, decrypt: bool) -> None:
         except ConfigError:
             raise
         except Exception:
-            raise ConfigError("无法使用当前 Windows 用户的 DPAPI 处理密钥，请检查账户及服务地址，或重新设置密钥。") from None
+            _store = "macOS 钥匙串 (Keychain)" if sys.platform == "darwin" else "当前 Windows 用户的 DPAPI"
+            raise ConfigError(f"无法使用{_store}处理密钥，请检查账户及服务地址，或重新设置密钥。") from None
 
 
 def load_config(path: str | os.PathLike | None = None) -> dict[str, Any]:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes as C
+import sys
 import math
 import os
 import time
@@ -15,6 +16,14 @@ import mini_edge as _edge
 
 @lru_cache(maxsize=12)
 def _font(size, bold=False):
+    if sys.platform == 'darwin':
+        for cand in ('/System/Library/Fonts/PingFang.ttc', '/System/Library/Fonts/STHeiti Medium.ttc', '/System/Library/Fonts/Helvetica.ttc'):
+            if os.path.exists(cand):
+                try:
+                    return ImageFont.truetype(cand, size)
+                except Exception:
+                    pass
+        return ImageFont.load_default()
     fonts = os.path.join(os.environ.get('WINDIR', r'C:\Windows'), 'Fonts')
     return ImageFont.truetype(os.path.join(fonts, 'msyhbd.ttc' if bold else 'msyh.ttc'), size)
 
@@ -142,11 +151,18 @@ class _MonitorInfo(C.Structure):
     _fields_ = [('size', W.DWORD), ('monitor', W.RECT), ('work', W.RECT), ('flags', W.DWORD)]
 
 
-_u = C.WinDLL('user32', use_last_error=True)  # no ctypes.windll prototype changes
-_monitor = _edge._bind(_u, 'MonitorFromWindow', W.HMONITOR, W.HWND, W.DWORD)
-_info = _edge._bind(_u, 'GetMonitorInfoW', W.BOOL, W.HMONITOR, C.POINTER(_MonitorInfo))
-_cursor = _edge._bind(_u, 'GetCursorPos', W.BOOL, C.POINTER(W.POINT))
-_dpi = _edge._bind(_u, 'GetDpiForWindow', W.UINT, W.HWND)
+if sys.platform == 'win32':
+    _u = C.WinDLL('user32', use_last_error=True)  # no ctypes.windll prototype changes
+    _monitor = _edge._bind(_u, 'MonitorFromWindow', W.HMONITOR, W.HWND, W.DWORD)
+    _info = _edge._bind(_u, 'GetMonitorInfoW', W.BOOL, W.HMONITOR, C.POINTER(_MonitorInfo))
+    _cursor = _edge._bind(_u, 'GetCursorPos', W.BOOL, C.POINTER(W.POINT))
+    _dpi = _edge._bind(_u, 'GetDpiForWindow', W.UINT, W.HWND)
+else:
+    _u = None
+    _monitor = None
+    _info = None
+    _cursor = None
+    _dpi = None
 
 
 def _scene(owner):

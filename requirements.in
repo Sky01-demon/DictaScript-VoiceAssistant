@@ -1,0 +1,17 @@
+# DictaScript macOS 直接依赖（requirements-macos.txt 由本文件用 uv pip compile 生成并锁定哈希）
+# uv pip compile requirements.in --python-version 3.12 --python-platform aarch64-apple-darwin --generate-hashes -o requirements-macos.txt
+bottle
+numpy
+openpyxl
+pillow
+pyinstaller
+pyobjc-framework-applicationservices
+pyobjc-framework-cocoa
+pyobjc-framework-quartz
+pyobjc-framework-security
+pytest
+python-docx
+pywebview
+sherpa-onnx
+sounddevice
+webrtcvad-wheels

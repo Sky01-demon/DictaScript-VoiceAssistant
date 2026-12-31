@@ -12,6 +12,7 @@ they never take focus, never block clicks, and do not enter Alt-Tab/taskbar.
 from __future__ import annotations
 
 import ctypes
+import sys
 import math
 import queue
 import threading
@@ -33,26 +34,31 @@ SWP_NOACTIVATE = 0x0010
 SWP_SHOWWINDOW = 0x0040
 SWP_FRAMECHANGED = 0x0020
 
-_USER32 = ctypes.windll.user32
-_USER32.GetAncestor.argtypes = [wintypes.HWND, ctypes.c_uint]
-_USER32.GetAncestor.restype = wintypes.HWND
-_USER32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
-_USER32.GetWindowLongW.restype = ctypes.c_long
-_USER32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
-_USER32.SetWindowLongW.restype = ctypes.c_long
-_USER32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
-                                  ctypes.c_int, ctypes.c_int, ctypes.c_uint]
-_USER32.SetWindowPos.restype = wintypes.BOOL
-_USER32.GetSystemMetrics.argtypes = [ctypes.c_int]
-_USER32.GetSystemMetrics.restype = ctypes.c_int
+if sys.platform == "win32":
+    _USER32 = ctypes.windll.user32
+    _USER32.GetAncestor.argtypes = [wintypes.HWND, ctypes.c_uint]
+    _USER32.GetAncestor.restype = wintypes.HWND
+    _USER32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    _USER32.GetWindowLongW.restype = ctypes.c_long
+    _USER32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+    _USER32.SetWindowLongW.restype = ctypes.c_long
+    _USER32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                      ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+    _USER32.SetWindowPos.restype = wintypes.BOOL
+    _USER32.GetSystemMetrics.argtypes = [ctypes.c_int]
+    _USER32.GetSystemMetrics.restype = ctypes.c_int
 
 
+else:
+    _USER32 = None
 class _RECT(ctypes.Structure):
     _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
                 ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
 
 
 def _screen_size() -> tuple[int, int]:
+    if _USER32 is None:
+        return 1440, 900
     return int(_USER32.GetSystemMetrics(0) or 1920), int(_USER32.GetSystemMetrics(1) or 1080)
 
 

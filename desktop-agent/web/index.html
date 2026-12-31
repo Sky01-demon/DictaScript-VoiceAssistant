@@ -1883,6 +1883,9 @@
           <button class="btn primary" id="voiceMicTest" type="button">测试麦克风</button>
           <button class="btn ghost hidden" id="voiceMicTestCancel" type="button">取消测试</button>
         </div>
+        <div class="model-row">
+          <button class="btn ghost" id="voicePickWav" type="button" title="没有麦克风时，选择一个 WAV 音频文件离线识别（不会执行电脑操作）">导入 WAV 识别</button>
+        </div>
         <div class="net-row"><div class="model-note" id="voiceMicTestResult" role="status" aria-live="polite"></div>
           <button class="btn ghost hidden" id="voiceMicTestRetry" type="button">重试本次录音</button></div>
       </section>
@@ -4611,6 +4614,12 @@
       }
       sel.value = selected;
       if (!r?.ok) setSettingsMsg(r?.error || '麦克风列表读取失败','error');
+      else if (((r && r.devices) || []).length === 0) {
+        const hint = document.createElement('option');
+        hint.value = ''; hint.disabled = true;
+        hint.textContent = '未检测到输入设备（Mac mini 等无内置麦克风机型请连接外置麦克风/耳机）';
+        sel.appendChild(hint);
+      }
     } catch (e) { setSettingsMsg('未能加载设备，请点「刷新麦克风」重试。','error'); }
   }
 
@@ -4623,6 +4632,21 @@
       if (r && r.ok) { S = r.state || S; applyState(S); setSettingsMsg('已保存麦克风选择（下次录音使用）', 'ok'); }
       else setSettingsMsg((r && r.error) || '麦克风设置保存失败', 'error');
     } catch (e) { setSettingsMsg('麦克风设置保存失败：' + (e && e.message ? e.message : '未知错误'), 'error'); }
+  }
+
+  async function pickWavClick() {
+    const a = api();
+    if (!a || !a.pick_wav) { setSettingsMsg('当前版本不支持导入 WAV', 'error'); return; }
+    if (!S || S.busy || S.voice_busy || S.voice_recording || S.voice_test_active) {
+      setSettingsMsg('请先等当前任务/录音结束，再导入 WAV。', 'error'); return;
+    }
+    try {
+      const r = await a.pick_wav();
+      if (r && r.ok === false) setSettingsMsg(r.error || '无法导入 WAV', 'error');
+      else if (r && r.cancelled) return;
+      else setSettingsMsg('已选择 WAV，正在离线识别…', 'ok');
+      await refresh();
+    } catch (e) { setSettingsMsg('导入 WAV 失败：' + (e && e.message ? e.message : '未知错误'), 'error'); }
   }
 
   async function voiceMicTestClick() {
@@ -4981,6 +5005,7 @@
   });
   $('voiceCorrectionsSave').addEventListener('click', () => { void saveVoiceCorrections(); });
   $('voiceInputDeviceRefresh').addEventListener('click', () => { void refreshVoiceInputDevices(); });
+  $('voicePickWav').addEventListener('click', () => { void pickWavClick(); });
   $('voiceInputDevice').addEventListener('change', () => { void saveVoiceInputDevice(); });
   $('voiceMicTest').addEventListener('click', () => { void voiceMicTestClick(); });
   $('voiceMicTestRetry').addEventListener('click', () => { void voiceMicTestRetry(); });

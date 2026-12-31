@@ -7,6 +7,7 @@ GetAsyncKeyState) inside the model wait / execution loops, so it works there too
 from __future__ import annotations
 
 import ctypes
+import sys
 import threading
 from ctypes import wintypes
 from typing import Callable
@@ -71,6 +72,10 @@ class GlobalHotkeyThread(threading.Thread):
         self._registered = False
 
     def run(self) -> None:
+        if sys.platform != "win32":
+            self.error = "Global hotkey registration is Windows-only; use the UI button on macOS."
+            self.ready.set()
+            return
         try:
             mods, vk = parse_hotkey(self.combo)
             k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -108,6 +113,8 @@ class GlobalHotkeyThread(threading.Thread):
 
     def stop(self) -> None:
         """Ask the message loop to quit (daemon thread; safe to call at shutdown)."""
+        if sys.platform != "win32":
+            return
         try:
             if self._thread_id and self.is_alive():
                 ctypes.WinDLL("user32").PostThreadMessageW(wintypes.DWORD(self._thread_id), WM_QUIT, 0, 0)

@@ -16,6 +16,9 @@ The native executable uses Tauri 2 and the Nuitka Runtime Library Exception
 applies to relevant runtime library portions as specified by Nuitka.
 
 Third-party components retain their own licenses. See THIRD-PARTY-NOTICES.md.
+The macOS build additionally uses PyObjC (MIT), python-docx (MIT),
+lxml (BSD-3-Clause), et-xmlfile (MIT) and openpyxl (MIT); see
+THIRD-PARTY-NOTICES.md for details. macOS artifacts are arm64-only.
 Native release packages include SenseVoiceSmall int8 ONNX assets
 (model.int8.onnx, tokens.txt), Copyright (C) 2023 Alibaba Group, from
 FunAudioLLM/SenseVoice and converted to ONNX by the sherpa-onnx project.

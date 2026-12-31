@@ -14,6 +14,7 @@ import hashlib
 import json
 import math
 import re
+import sys
 import time
 import urllib.parse
 from typing import Any, Callable
@@ -52,6 +53,37 @@ OPEN_APP_PROCESS = {
     "explorer": ["explorer.exe"],
     "mspaint": ["mspaint.exe"],
 }
+# macOS：同一个白名单键名映射到系统自带应用包（指令与校验逻辑保持一致）。
+MAC_OPEN_APPS = {
+    "calc": "/System/Applications/Calculator.app",
+    "notepad": "/System/Applications/TextEdit.app",
+    # 字符映射：用无害的字形查看器替代 Windows charmap，绝不映射到终端
+    "charmap": "/System/Applications/Font Book.app",
+    "explorer": "/System/Library/CoreServices/Finder.app",
+    "mspaint": "/System/Applications/Preview.app",
+}
+MAC_OPEN_APP_PROCESS = {
+    "calc": ["Calculator"],
+    "notepad": ["TextEdit"],
+    "charmap": ["Font Book"],
+    "explorer": ["Finder"],
+    "mspaint": ["Preview"],
+}
+
+
+def _open_target(app_key: str) -> str:
+    """实际启动的可执行目标：Windows 用 .exe，macOS 用系统 .app 包。"""
+    if sys.platform == "darwin":
+        return MAC_OPEN_APPS.get(app_key, app_key)
+    return OPEN_APPS.get(app_key, app_key)
+
+
+def _open_process_names(app_key: str) -> list[str]:
+    if sys.platform == "darwin":
+        return MAC_OPEN_APP_PROCESS.get(app_key, [])
+    return OPEN_APP_PROCESS.get(app_key, [])
+
+
 DEFAULT_BLOCKED_HOTKEYS = {"win+r", "win+l", "win+x", "ctrl+alt+delete", "alt+f4", "ctrl+shift+esc", "win+s", "win+q"}
 _MOD_ORDER = ("ctrl", "alt", "shift", "win")
 _KEY_ALIASES = {"control": "ctrl", "option": "alt", "windows": "win", "cmd": "win", "super": "win",
@@ -554,7 +586,7 @@ def describe_action(a: dict[str, Any]) -> str:
     if name == "hotkey":
         return f"快捷键 {a.get('keys')}"
     if name == "open":
-        return f"打开白名单程序 {a.get('app')}（{OPEN_APPS.get(a.get('app'), '')}）"
+        return f"打开白名单程序 {a.get('app')}（{_open_target(str(a.get('app') or ''))}）"
     if name == 'app_launch':
         import app_launch
         label = app_launch._LABELS[a['app']]
@@ -710,7 +742,39 @@ def _vk_for(tok: str) -> int | None:
     return None
 
 
+# macOS 虚拟键码（Carbon/HIToolbox kVK_* 常量）
+_MAC_VK = {
+    "cmd": 55, "win": 55, "ctrl": 59, "alt": 58, "shift": 56,
+    "a": 0, "q": 12, "d": 2, "s": 1, "w": 13, "e": 14, "r": 15, "t": 17,
+    "space": 49, "enter": 36, "esc": 53, "tab": 48, "backspace": 51,
+}
+_MAC_MOD_FLAGS = {
+    "cmd": 1 << 20, "win": 1 << 20, "ctrl": 1 << 18, "alt": 1 << 19, "shift": 1 << 17,
+}
+
+
+def _mac_key_down(key: str) -> bool:
+    """macOS：用 CGEventSourceKeyState / FlagsState 查询按键是否按下。"""
+    try:
+        import Quartz  # type: ignore
+        st = Quartz.kCGEventSourceStateCombinedSessionState
+        flags = int(Quartz.CGEventSourceFlagsState(st) or 0)
+        if key in _MAC_MOD_FLAGS:
+            return bool(flags & _MAC_MOD_FLAGS[key])
+        vk = _MAC_VK.get(key)
+        if vk is None:
+            return False
+        return bool(Quartz.CGEventSourceKeyState(st, vk))
+    except Exception:
+        return False
+
+
 def _hotkey_down(combo: str) -> bool:
+    if sys.platform == "darwin":
+        parts = [p for p in _norm_keys(combo).split("+") if p]
+        if not parts:
+            return False
+        return all(_mac_key_down(p) for p in parts)
     try:
         user32 = ctypes.windll.user32
         parts = [p for p in _norm_keys(combo).split("+") if p]
@@ -786,7 +850,10 @@ class StopController:
             return True
         if self.double_esc:
             try:
-                down = bool(ctypes.windll.user32.GetAsyncKeyState(0x1B) & 0x8000)
+                if sys.platform == "darwin":
+                    down = bool(_mac_key_down("esc"))
+                else:
+                    down = bool(ctypes.windll.user32.GetAsyncKeyState(0x1B) & 0x8000)
             except Exception:
                 down = False
             if down and not self._esc_prev:
@@ -1138,7 +1205,7 @@ _FRAME_TITLES = {
 
 def _app_window_matches(app: str, w: dict[str, Any]) -> bool:
     proc = str(w.get("processName") or "").lower()
-    allowed = {p.lower() for p in OPEN_APP_PROCESS.get(app, [])}
+    allowed = {p.lower() for p in _open_process_names(app)}
     if proc in allowed:
         return True
     # Windows 11 Calculator (and some packaged apps) expose the top-level frame
@@ -1256,6 +1323,26 @@ def _drag_stop_reason(r: dict[str, Any], res: dict[str, Any], controller: StopCo
     return ""
 
 
+def _mac_control_state(desc, method):
+    """读取 macOS 控件的选中/开关状态；读不到返回 None。"""
+    try:
+        from rpa_backend import macos_ax as _max
+        el, _r, _w = _max._resolve_element(desc)
+        if method == 'select':
+            v = _max._ax_attr(el, 'AXSelected')
+            if v is None:
+                v = _max._ax_attr(el, 'AXValue')
+            if v is None:
+                return None
+            return bool(v) if isinstance(v, (bool, int)) else str(v)
+        v = _max._ax_attr(el, 'AXValue')
+        if v is None:
+            return None
+        return int(v) if isinstance(v, (bool, int)) else str(v)
+    except Exception:
+        return None
+
+
 def _semantic_action(uia, action, controller):
     """Strict UIA only. The shared backend's auto click/value methods may
     move the physical pointer on failure, including on a read-only field.
@@ -1266,6 +1353,88 @@ def _semantic_action(uia, action, controller):
     def ready():
         if time.monotonic() >= deadline or (controller and controller.should_stop()):
             raise RuntimeError('控件操作已取消或超时')
+
+    _gate = getattr(uia, '_use_mac_ax', None)
+    if sys.platform == 'darwin' and callable(_gate) and _gate() is True:
+        # macOS：走 uia 的公开 API（内部已桥接到 AXUIElement），不用 Windows
+        # 的 COM/私有 helper（_resolve_control / _pattern 在 macOS 上没有实现）。
+        # 单测用 fake uia（无 _use_mac_ax）验证 Windows 逻辑时仍走原路径。
+        ready()
+        element = action['element']
+        window = element.get('window') if isinstance(element, dict) else None
+        # 与 Windows 路径一致的过期/自身窗口守卫：结果必须为真，异常不吞。
+        if not isinstance(window, dict):
+            return {'ok': False, 'verified': False,
+                    'detail': '原工作窗口已变化或属于助手，已停止。',
+                    'error_code': 'E_SELF_WINDOW'}
+        _uia_win = getattr(uia, 'win', None)
+        _live_pid = getattr(_uia_win, '_window_pid', None) if _uia_win is not None else None
+        try:
+            _external_ok = bool(host_window.external(window, _live_pid if callable(_live_pid) else None))
+        except Exception:
+            _external_ok = False
+        if not _external_ok:
+            return {'ok': False, 'verified': False,
+                    'detail': '原工作窗口已变化或属于助手，已停止。',
+                    'error_code': 'E_SELF_WINDOW'}
+        desc = {"window": window, "path": element.get("path") or [], "strict": True}
+        method = str(action.get('method') or 'invoke')
+        try:
+            if action['action'] == 'settext':
+                # 与 Windows 一致：密码框只有在动作显式标记 sensitive 时才允许写入，
+                # 且写入后不回读，verified 必须为 False。
+                is_pwd = False
+                try:
+                    info = uia.inspect(desc) if hasattr(uia, 'inspect') else None
+                    if isinstance(info, dict):
+                        is_pwd = bool(info.get('isPassword') or info.get('is_password'))
+                except Exception:
+                    is_pwd = False
+                if not is_pwd:
+                    try:
+                        from rpa_backend import macos_ax as _max
+                        el, _r, _w = _max._resolve_element(desc)
+                        is_pwd = bool(_max._ax_is_password(el))
+                    except Exception:
+                        is_pwd = False
+                if is_pwd and not action.get('sensitive'):
+                    return {'ok': False, 'verified': False, 'method': 'value',
+                            'detail': '控件已变成密码输入框', 'error_code': 'E_UIA_UNCONFIRMED'}
+                res = uia.set_value(desc, str(action.get('text') or ''), activate=False)
+                ok = bool(res.get("ok"))
+                if is_pwd or res.get('is_password'):
+                    return {'ok': ok, 'method': 'value', 'verified': False,
+                            'detail': '已写入密码框，不回读密码。' if ok else '控件拒绝写入，已停止。'}
+                matched = bool(res.get("value_matched"))
+                out = {'ok': ok, 'method': 'value', 'verified': matched,
+                       'detail': '已核对输入内容。' if (ok and matched) else '无法核实输入内容，已停止后续操作。'}
+                if not (ok and matched):
+                    out['error_code'] = 'E_UIA_UNCONFIRMED'
+                return out
+            if method == 'focus':
+                res = uia.focus(desc, activate=False)
+                return {'ok': bool(res.get('ok')), 'method': 'focus', 'verified': bool(res.get('ok')),
+                        'detail': '输入框已获得焦点。'}
+            before = _mac_control_state(desc, method) if method in ('select', 'toggle') else None
+            res = uia.pattern_action(desc, method, activate=False)
+            ok = bool(res.get('ok'))
+            if method in ('select', 'toggle'):
+                # R5-4：AXPress 成功不等于状态已改变；重新读取状态核对。
+                after = _mac_control_state(desc, method)
+                if method == 'select':
+                    state_ok = after is True or str(after).lower() in ('1', 'true', 'selected')
+                else:
+                    state_ok = before is not None and after is not None and before != after
+                verified = bool(ok and state_ok)
+                return {'ok': ok, 'method': method, 'verified': verified,
+                        'detail': ('已核对选中状态。' if method == 'select' else '已核对开关状态。') if verified
+                        else '未能确认控件状态变化，已停止。',
+                        **({} if verified else {'error_code': 'E_UIA_UNCONFIRMED'})}
+            return {'ok': ok, 'method': method, 'verified': False if method == 'invoke' else ok,
+                    'detail': '已调用控件，未移动鼠标。' if ok else '控件操作未能确认，已停止。'}
+        except Exception:  # noqa: BLE001
+            return {'ok': False, 'verified': False, 'detail': '控件操作未能确认，已停止；不会改用鼠标或重复提交。',
+                    'error_code': 'E_UIA_UNCONFIRMED'}
 
     def apply():
         ready()
@@ -1683,7 +1852,7 @@ def execute_actions(actions: list[dict[str, Any]], controller: StopController | 
                     if not res["ok"]:
                         res["error_code"] = str((r or {}).get('error_code') or 'E_INPUT_REJECTED')
             elif name == "open":
-                exe = OPEN_APPS.get(a["app"], a["app"])
+                exe = _open_target(a["app"])
                 try:
                     active0 = windows.active_window()
                     before_hwnd = int((active0 or {}).get('hwnd') or 0) if isinstance(active0, dict) else 0

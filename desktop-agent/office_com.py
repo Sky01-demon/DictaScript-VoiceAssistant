@@ -11,11 +11,17 @@ from ctypes import wintypes
 import gc
 import queue
 import threading
+import sys
 import time
-import winreg
 
-import pythoncom
-import win32com.client
+if sys.platform == 'win32':
+    import winreg
+    import pythoncom
+    import win32com.client
+else:
+    winreg = None  # type: ignore[assignment]
+    pythoncom = None  # type: ignore[assignment]
+    win32com = None  # type: ignore[assignment]
 
 SHEET_PROGIDS = ("Excel.Application", "Ket.Application")
 DOC_PROGIDS = ("Word.Application", "Kwps.Application")
@@ -42,8 +48,12 @@ class OfficeTimeoutError(TimeoutError):
 
 
 # --------------------------------------------------------------------------- Win32 process helpers
-_kernel32 = ctypes.windll.kernel32
-_user32 = ctypes.windll.user32
+if sys.platform == 'win32':
+    _kernel32 = ctypes.windll.kernel32
+    _user32 = ctypes.windll.user32
+else:
+    _kernel32 = None
+    _user32 = None
 
 TH32CS_SNAPPROCESS = 0x00000002
 INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
@@ -68,14 +78,36 @@ class _PROCESSENTRY32W(ctypes.Structure):
 
 
 # Independent function prototypes immune to other modules mutating kernel32.*.argtypes.
-_PROC32_FIRST_W = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W))(
-    ("Process32FirstW", _kernel32))
-_PROC32_NEXT_W = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W))(
-    ("Process32NextW", _kernel32))
+if sys.platform == 'win32':
+    _PROC32_FIRST_W = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W))(
+        ("Process32FirstW", _kernel32))
+    _PROC32_NEXT_W = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W))(
+        ("Process32NextW", _kernel32))
+else:
+    _PROC32_FIRST_W = None
+    _PROC32_NEXT_W = None
 
 
 def snapshot_process_pids(exe_names: tuple[str, ...] | list[str] | None = None) -> dict[int, str]:
     """Return {pid: exe_basename_lower} for all processes (or filtered by exe name)."""
+    if sys.platform == "darwin":
+        import os, subprocess
+        wanted = {x.lower() for x in exe_names} if exe_names else None
+        try:
+            cp = subprocess.run(["/bin/ps", "-eo", "pid=,comm="], capture_output=True, text=True, timeout=5, check=False)
+            out: dict[int, str] = {}
+            for line in (cp.stdout or "").splitlines():
+                parts = line.strip().split(None, 1)
+                if len(parts) != 2 or not parts[0].isdigit():
+                    continue
+                name = os.path.basename(parts[1].strip()).lower()
+                if wanted is None or name in wanted:
+                    out[int(parts[0])] = name
+            return out
+        except Exception:
+            return {}
+    if sys.platform != "win32":
+        return {}
     wanted = {x.lower() for x in exe_names} if exe_names else None
     snap = _kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
     if snap == INVALID_HANDLE_VALUE or not snap:
@@ -209,6 +241,13 @@ def cleanup_new_processes(before_pids: set[int], exes: tuple[str, ...], preferre
 
 # --------------------------------------------------------------------------- COM registration helpers
 def progid_installed(progid: str) -> bool:
+    if sys.platform == "darwin":
+        import macos_office
+        if progid in SHEET_PROGIDS:
+            return progid == "Excel.Application" and macos_office.has_openpyxl()
+        if progid in DOC_PROGIDS:
+            return progid == "Word.Application" and macos_office.has_python_docx()
+        return False
     try:
         key = winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, progid + r"\CLSID")
         winreg.CloseKey(key)
@@ -284,6 +323,8 @@ def get_sta_worker() -> _StaWorker:
 
 def run_in_sta(fn, timeout: float = 60.0):
     """Run fn() on the dedicated STA thread and return only pure Python results."""
+    if sys.platform != "win32":
+        raise RuntimeError("Windows Office/WPS COM automation is not supported on macOS.")
     return get_sta_worker().submit(fn, timeout=timeout)
 
 

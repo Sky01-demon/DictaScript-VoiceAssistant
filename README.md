@@ -332,6 +332,73 @@
 
 第一行只做转写（输出 `transcript`，不执行动作）；第二行必须在交互式终端运行，显示转写文本后输入 `y` 确认才会提交。`--wav` 不加 `--dry-run` 时遇到管道等非交互环境会直接拒绝（`E_CONFIRM_REQUIRED`）并返回退出码 1。外部 WAV 同样受 16-bit PCM、1–2 声道、8–192 kHz、不超过 60 秒且不超过 40 MiB 的限制。
 
+## macOS 支持（实验性）
+
+本仓库另含一条 macOS 适配分支（`feat/macos-support`），在 **Apple Silicon（arm64）** 上
+通过原生 API 提供桌面自动化与离线语音，Windows 代码路径保持原样。
+
+### 构建与启动
+
+```bash
+# 依赖（已锁定哈希）
+uv pip install --python .venv/bin/python --require-hashes -r requirements-macos.txt
+# 打包 .app（含本地 SenseVoice/Silero 模型与许可证文本）
+SKIP_INSTALL=1 ./build_macos.sh
+open dist/DictaScript.app
+```
+
+产物是 **arm64 单架构**（未构建 universal2，Intel Mac 需自行在 x86_64 上构建）。
+
+### 系统权限
+
+- **辅助功能**（`系统设置 → 隐私与安全性 → 辅助功能`）：AXUIElement 树遍历、控件
+  invoke / set-text、窗口操作需要。可在设置面板点「打开辅助功能设置」跳转。
+- **麦克风**：`.app` 的 Info.plist 已声明 `NSMicrophoneUsageDescription`，首次录音会弹授权。
+- 未授权时相关工具返回 `E_ACCESSIBILITY_PERMISSION` / `E_SELF_WINDOW` 等结构化错误，不会崩溃。
+
+### 能力对照
+
+| 能力 | macOS |
+|---|---|
+| 窗口枚举 / 激活 | CGWindowList + AppKit，已实现 |
+| 桌面元素树 / invoke / set-text | AXUIElement，已实现（含密码框保护） |
+| 鼠标键盘输入 | CGEvent，已实现 |
+| 剪贴板 | pbcopy / pbpaste，已实现 |
+| Excel / Word（读写、追加） | openpyxl / python-docx，已实现（不支持保留 VBA 宏的 .xlsm 追加） |
+| 系统通知 / 打开文件 | osascript / `open --`，已实现 |
+| 急停（Ctrl+Alt+Q、双 Esc） | CGEventSource 轮询，已实现 |
+| 全局语音热键 Ctrl+Alt+D | **未实现**（Windows RegisterHotKey 专属），用界面按钮 |
+| 全局鼠标/键盘录制回放 | Windows 专属实现，macOS 走 AX/CGEvent 路径 |
+
+### 已知限制
+
+- 模型下载默认 fail-closed：SHA-256 不符即报错，不接受被替换/损坏的文件；空文件/缺失文件
+  同样视为失败，三个模型文件（含 `silero_vad.onnx`）都会在打包前逐一核对哈希。
+- Keychain 主密钥：通过 Security.framework（`SecItemCopyMatching` / `SecItemAdd`）读写，
+  不启动子进程、不存在 TTY 交互；仅在条目确实不存在（`item not found`）时创建，写入后立即
+  回读比对，不一致则删除并报错。读取失败或内容无效时**直接报错**，**不会覆盖**既有密钥。
+- Office 写入路径限制在受保护根目录之外（`/System`、`/Library`、`/Applications`、`/usr`、
+  `/bin`、`/sbin`、`/etc`、`/private/etc`、`/var/db`、`/private/var/db`、`~/.Trash`、
+  `~/Library/Keychains`、`~/Library/LaunchAgents` 等），并对符号链接解析后的真实路径做校验。
+  宏文件说明：`office_sheet_append` 与 `office_doc_read` 会在打开 `.xlsm` / `.xltm` / `.xlam` 前拒绝；`office_sheet_read` 支持以只读方式读取 `.xlsm` / `.xltm` 的单元格内容（不会保存，因此不会改写或剥离宏），不支持 `.xlam`。
+- `app_open` 仅允许 http/https 网址、白名单应用与普通文件，拒绝 `.command` / `.sh` /
+  任意 `.app` 包（含大写 `.APP`、指向 `.app` 的符号链接与 `.app/Contents/MacOS` 内程序）
+  等可执行目标；`Terminal.app` 不在白名单内。
+
+### Keychain 重新签名与迁移说明
+
+- 当前 macOS 构建使用 ad-hoc 签名（`codesign --sign -`），**未做 Apple 公证（notarization）**，也没有 Developer ID 签名。
+  每次重新构建，ad-hoc 签名的代码身份都会变化。
+- Keychain 条目的访问控制（ACL）绑定创建它的程序身份。重新构建或重新签名后首次读取
+  `DictaScript.MasterKey.v1` 时，macOS 可能弹出一次性的钥匙串授权提示，需要用户输入登录密码并选择「始终允许」。
+  如果用户拒绝，读取会失败并直接报错，程序**不会**新建或覆盖主密钥。
+- 本实现不保存 Keychain persistent reference，因此没有需要清理的持久引用。
+- 主密钥轮换：直接替换主密钥会让已保存的 API Key 无法解密。需要轮换时，应先用旧主密钥解密已保存的密钥，
+  写入新主密钥后再重新加密保存；当前版本不提供自动轮换。`macos_platform.forget_cached_master_key()`
+  只清除进程内缓存，不改动钥匙串条目。
+- 第三方依赖的许可文本：`build_macos.sh` 会把 `.venv` 中已安装发行包的 LICENSE/LICENCE/COPYING/NOTICE 文件复制到
+  `.app` 的 `Contents/Resources/licenses/third-party/`，并生成清单。找不到许可文件的包会列在清单里，仍需人工核对。
+
 ## 许可证
 
 本项目自有代码采用 **Apache License 2.0**（见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)）。第三方组件、SDK 与模型资产按其各自许可和声明执行，详见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) 与 [第三方模型声明](third-party-models/README.md)。源码仓库不包含语音模型权重或预编译安装包；发布用安装包/便携包会随附对应第三方模型许可文本。

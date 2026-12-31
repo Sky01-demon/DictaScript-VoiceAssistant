@@ -93,6 +93,7 @@ class Dispatch(unittest.TestCase):
                 self.assertEqual(result['executed'], 0)
                 self.ops.keys.assert_not_called()
 
+    @unittest.skipUnless(sys.platform == "win32", "Windows-only .exe 启动语义")
     def test_open_checks_fresh_foreground_identity_and_pins_next_input(self):
         self.win.active_window.side_effect = [self.window, dict(self.window, hwnd=114)]
         self.win.user32.GetForegroundWindow.return_value = 114

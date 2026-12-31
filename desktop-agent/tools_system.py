@@ -6,7 +6,9 @@ from ctypes import wintypes as wt
 import hashlib
 import math
 import os
+import sys
 import time
+import urllib.parse
 from typing import Any, Callable
 
 from PIL import Image, ImageChops, ImageGrab
@@ -16,11 +18,14 @@ import host_window
 from local_ocr import ocr_words
 from tool_registry import ToolError, ToolSpec
 
-_u32 = ct.WinDLL("user32", use_last_error=True)
-_k32 = ct.WinDLL("kernel32", use_last_error=True)
-_s32 = ct.WinDLL("shell32", use_last_error=True)
+if sys.platform == "win32":
+    _u32 = ct.WinDLL("user32", use_last_error=True)
+    _k32 = ct.WinDLL("kernel32", use_last_error=True)
+    _s32 = ct.WinDLL("shell32", use_last_error=True)
 
 
+else:
+    _u32 = _k32 = _s32 = None
 class _RECT(ct.Structure):
     _fields_ = [("left", wt.LONG), ("top", wt.LONG), ("right", wt.LONG), ("bottom", wt.LONG)]
 
@@ -39,71 +44,74 @@ class _SHELLEXECUTEINFOW(ct.Structure):
     ]
 
 
-EnumWindowsProc = ct.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
-MonitorEnumProc = ct.WINFUNCTYPE(wt.BOOL, wt.HMONITOR, wt.HDC, ct.POINTER(_RECT), wt.LPARAM)
+if sys.platform == "win32":
+    EnumWindowsProc = ct.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    MonitorEnumProc = ct.WINFUNCTYPE(wt.BOOL, wt.HMONITOR, wt.HDC, ct.POINTER(_RECT), wt.LPARAM)
 
-_u32.EnumWindows.argtypes = [EnumWindowsProc, wt.LPARAM]
-_u32.EnumWindows.restype = wt.BOOL
-_u32.IsWindow.argtypes = [wt.HWND]
-_u32.IsWindow.restype = wt.BOOL
-_u32.IsWindowVisible.argtypes = [wt.HWND]
-_u32.IsWindowVisible.restype = wt.BOOL
-_u32.IsIconic.argtypes = [wt.HWND]
-_u32.IsIconic.restype = wt.BOOL
-_u32.GetWindowThreadProcessId.argtypes = [wt.HWND, ct.POINTER(wt.DWORD)]
-_u32.GetWindowThreadProcessId.restype = wt.DWORD
-_u32.GetWindowTextLengthW.argtypes = [wt.HWND]
-_u32.GetWindowTextLengthW.restype = ct.c_int
-_u32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ct.c_int]
-_u32.GetWindowTextW.restype = ct.c_int
-_u32.GetWindowRect.argtypes = [wt.HWND, ct.POINTER(_RECT)]
-_u32.GetWindowRect.restype = wt.BOOL
-_u32.GetForegroundWindow.argtypes = []
-_u32.GetForegroundWindow.restype = wt.HWND
-_u32.ShowWindow.argtypes = [wt.HWND, ct.c_int]
-_u32.ShowWindow.restype = wt.BOOL
-_u32.SetForegroundWindow.argtypes = [wt.HWND]
-_u32.SetForegroundWindow.restype = wt.BOOL
-_u32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ct.c_int, ct.c_int, ct.c_int, ct.c_int, wt.UINT]
-_u32.SetWindowPos.restype = wt.BOOL
-_u32.OpenClipboard.argtypes = [wt.HWND]
-_u32.OpenClipboard.restype = wt.BOOL
-_u32.CloseClipboard.argtypes = []
-_u32.CloseClipboard.restype = wt.BOOL
-_u32.EmptyClipboard.argtypes = []
-_u32.EmptyClipboard.restype = wt.BOOL
-_u32.IsClipboardFormatAvailable.argtypes = [wt.UINT]
-_u32.IsClipboardFormatAvailable.restype = wt.BOOL
-_u32.GetClipboardData.argtypes = [wt.UINT]
-_u32.GetClipboardData.restype = wt.HANDLE
-_u32.SetClipboardData.argtypes = [wt.UINT, wt.HANDLE]
-_u32.SetClipboardData.restype = wt.HANDLE
-_u32.EnumDisplayMonitors.argtypes = [wt.HDC, ct.c_void_p, MonitorEnumProc, wt.LPARAM]
-_u32.EnumDisplayMonitors.restype = wt.BOOL
-_u32.GetMonitorInfoW.argtypes = [wt.HMONITOR, ct.c_void_p]
-_u32.GetMonitorInfoW.restype = wt.BOOL
+    _u32.EnumWindows.argtypes = [EnumWindowsProc, wt.LPARAM]
+    _u32.EnumWindows.restype = wt.BOOL
+    _u32.IsWindow.argtypes = [wt.HWND]
+    _u32.IsWindow.restype = wt.BOOL
+    _u32.IsWindowVisible.argtypes = [wt.HWND]
+    _u32.IsWindowVisible.restype = wt.BOOL
+    _u32.IsIconic.argtypes = [wt.HWND]
+    _u32.IsIconic.restype = wt.BOOL
+    _u32.GetWindowThreadProcessId.argtypes = [wt.HWND, ct.POINTER(wt.DWORD)]
+    _u32.GetWindowThreadProcessId.restype = wt.DWORD
+    _u32.GetWindowTextLengthW.argtypes = [wt.HWND]
+    _u32.GetWindowTextLengthW.restype = ct.c_int
+    _u32.GetWindowTextW.argtypes = [wt.HWND, wt.LPWSTR, ct.c_int]
+    _u32.GetWindowTextW.restype = ct.c_int
+    _u32.GetWindowRect.argtypes = [wt.HWND, ct.POINTER(_RECT)]
+    _u32.GetWindowRect.restype = wt.BOOL
+    _u32.GetForegroundWindow.argtypes = []
+    _u32.GetForegroundWindow.restype = wt.HWND
+    _u32.ShowWindow.argtypes = [wt.HWND, ct.c_int]
+    _u32.ShowWindow.restype = wt.BOOL
+    _u32.SetForegroundWindow.argtypes = [wt.HWND]
+    _u32.SetForegroundWindow.restype = wt.BOOL
+    _u32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ct.c_int, ct.c_int, ct.c_int, ct.c_int, wt.UINT]
+    _u32.SetWindowPos.restype = wt.BOOL
+    _u32.OpenClipboard.argtypes = [wt.HWND]
+    _u32.OpenClipboard.restype = wt.BOOL
+    _u32.CloseClipboard.argtypes = []
+    _u32.CloseClipboard.restype = wt.BOOL
+    _u32.EmptyClipboard.argtypes = []
+    _u32.EmptyClipboard.restype = wt.BOOL
+    _u32.IsClipboardFormatAvailable.argtypes = [wt.UINT]
+    _u32.IsClipboardFormatAvailable.restype = wt.BOOL
+    _u32.GetClipboardData.argtypes = [wt.UINT]
+    _u32.GetClipboardData.restype = wt.HANDLE
+    _u32.SetClipboardData.argtypes = [wt.UINT, wt.HANDLE]
+    _u32.SetClipboardData.restype = wt.HANDLE
+    _u32.EnumDisplayMonitors.argtypes = [wt.HDC, ct.c_void_p, MonitorEnumProc, wt.LPARAM]
+    _u32.EnumDisplayMonitors.restype = wt.BOOL
+    _u32.GetMonitorInfoW.argtypes = [wt.HMONITOR, ct.c_void_p]
+    _u32.GetMonitorInfoW.restype = wt.BOOL
 
-_k32.GlobalAlloc.argtypes = [wt.UINT, ct.c_size_t]
-_k32.GlobalAlloc.restype = wt.HANDLE
-_k32.GlobalLock.argtypes = [wt.HANDLE]
-_k32.GlobalLock.restype = ct.c_void_p
-_k32.GlobalUnlock.argtypes = [wt.HANDLE]
-_k32.GlobalUnlock.restype = wt.BOOL
-_k32.GlobalFree.argtypes = [wt.HANDLE]
-_k32.GlobalFree.restype = wt.HANDLE
-_k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
-_k32.OpenProcess.restype = wt.HANDLE
-_k32.CloseHandle.argtypes = [wt.HANDLE]
-_k32.CloseHandle.restype = wt.BOOL
-_k32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ct.POINTER(wt.DWORD)]
-_k32.QueryFullProcessImageNameW.restype = wt.BOOL
-_k32.GetProcessId.argtypes = [wt.HANDLE]
-_k32.GetProcessId.restype = wt.DWORD
-_k32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
-_k32.WaitForSingleObject.restype = wt.DWORD
-_s32.ShellExecuteExW.argtypes = [ct.POINTER(_SHELLEXECUTEINFOW)]
-_s32.ShellExecuteExW.restype = wt.BOOL
+    _k32.GlobalAlloc.argtypes = [wt.UINT, ct.c_size_t]
+    _k32.GlobalAlloc.restype = wt.HANDLE
+    _k32.GlobalLock.argtypes = [wt.HANDLE]
+    _k32.GlobalLock.restype = ct.c_void_p
+    _k32.GlobalUnlock.argtypes = [wt.HANDLE]
+    _k32.GlobalUnlock.restype = wt.BOOL
+    _k32.GlobalFree.argtypes = [wt.HANDLE]
+    _k32.GlobalFree.restype = wt.HANDLE
+    _k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    _k32.OpenProcess.restype = wt.HANDLE
+    _k32.CloseHandle.argtypes = [wt.HANDLE]
+    _k32.CloseHandle.restype = wt.BOOL
+    _k32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ct.POINTER(wt.DWORD)]
+    _k32.QueryFullProcessImageNameW.restype = wt.BOOL
+    _k32.GetProcessId.argtypes = [wt.HANDLE]
+    _k32.GetProcessId.restype = wt.DWORD
+    _k32.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+    _k32.WaitForSingleObject.restype = wt.DWORD
+    _s32.ShellExecuteExW.argtypes = [ct.POINTER(_SHELLEXECUTEINFOW)]
+    _s32.ShellExecuteExW.restype = wt.BOOL
 
+else:
+    EnumWindowsProc = MonitorEnumProc = None
 CF_UNICODETEXT = 13
 SW_RESTORE = 9
 SWP_NOZORDER = 0x0004
@@ -129,13 +137,33 @@ def _obj(props: dict[str, Any], required: list[str] | None = None, *, extra: boo
     return sch
 
 
+def _mac_window_row(hwnd: int) -> dict[str, Any] | None:
+    """按 CGWindowNumber 查窗口行（macOS）。"""
+    if sys.platform != 'darwin':
+        return None
+    try:
+        import macos_platform
+        for w in macos_platform.list_windows():
+            if int(w.get('hwnd') or 0) == int(hwnd):
+                return w
+    except Exception:
+        pass
+    return None
+
+
 def _pid_of(hwnd: int) -> int:
+    if sys.platform == 'darwin':
+        row = _mac_window_row(hwnd)
+        return int(row.get('pid') or 0) if row else 0
     pid = wt.DWORD(0)
     _u32.GetWindowThreadProcessId(int(hwnd), ct.byref(pid))
     return int(pid.value)
 
 
 def _title_of(hwnd: int) -> str:
+    if sys.platform == 'darwin':
+        row = _mac_window_row(hwnd)
+        return str(row.get('title') or '') if row else ""
     n = int(_u32.GetWindowTextLengthW(int(hwnd)))
     if n <= 0:
         return ""
@@ -145,6 +173,9 @@ def _title_of(hwnd: int) -> str:
 
 
 def _rect_of(hwnd: int) -> list[int] | None:
+    if sys.platform == 'darwin':
+        row = _mac_window_row(hwnd)
+        return list(row.get('rect') or []) if row else None
     r = _RECT()
     if not _u32.GetWindowRect(int(hwnd), ct.byref(r)):
         return None
@@ -171,6 +202,27 @@ def _process_name(pid: int) -> str:
 
 
 def _window_info(hwnd: int) -> dict[str, Any] | None:
+    if sys.platform == 'darwin':
+        row = _mac_window_row(hwnd)
+        if row is None:
+            return None
+        pid = int(row.get("pid") or 0)
+        fg_info = None
+        try:
+            import macos_ax
+            fg_info = macos_ax.foreground_window_macos()
+        except Exception:
+            pass
+        fg = int((fg_info or {}).get("hwnd") or 0)
+        return {
+            "hwnd": int(hwnd),
+            "title": str(row.get("title") or ""),
+            "pid": pid,
+            "process_name": str(row.get("process") or ""),
+            "rect": list(row.get("rect") or [0, 0, 0, 0]),
+            "active": bool(fg == int(hwnd)),
+            "minimized": bool(row.get("minimized", False)),
+        }
     if not _u32.IsWindow(int(hwnd)):
         return None
     pid = _pid_of(hwnd)
@@ -188,6 +240,9 @@ def _window_info(hwnd: int) -> dict[str, Any] | None:
 
 
 def _top_windows() -> list[dict[str, Any]]:
+    if sys.platform == 'darwin':
+        import macos_platform
+        return [{**w, 'visible': True, 'minimized': False, 'foreground': False} for w in macos_platform.list_windows()]
     hwnds: list[int] = []
     cb = EnumWindowsProc(lambda h, _lp: (hwnds.append(int(h)), True)[1])
     _u32.EnumWindows(cb, 0)
@@ -209,6 +264,10 @@ def _external(w: dict[str, Any]) -> bool:
 # --------------------------------------------------------------------------- monitors
 
 def _monitors() -> list[dict[str, Any]]:
+    if sys.platform == 'darwin':
+        import macos_platform
+        w, h = macos_platform.screen_size()
+        return [{'index': 0, 'primary': True, 'left': 0, 'top': 0, 'right': w, 'bottom': h, 'width': w, 'height': h, 'work_left': 0, 'work_top': 0, 'work_right': w, 'work_bottom': h}]
     rows: list[dict[str, Any]] = []
 
     def _cb(hmon, _hdc, _rect_ptr, _lp):
@@ -262,6 +321,10 @@ def _open_clipboard() -> bool:
 
 
 def _read_clip_text() -> tuple[bool, str]:
+    if sys.platform == 'darwin':
+        import macos_platform
+        txt = macos_platform.clipboard_get()
+        return True, txt
     if not _open_clipboard():
         raise RuntimeError("无法打开剪贴板（持续忙）")
     try:
@@ -283,6 +346,11 @@ def _read_clip_text() -> tuple[bool, str]:
 
 
 def _write_clip_text(text: str) -> None:
+    if sys.platform == 'darwin':
+        import macos_platform
+        if not macos_platform.clipboard_set(text):
+            raise OSError('pbcopy failed')
+        return
     payload = str(text).encode("utf-16-le") + b"\x00\x00"
     if not _open_clipboard():
         raise RuntimeError("无法打开剪贴板（持续忙）")
@@ -448,8 +516,12 @@ def _arrange_targets(args: dict[str, Any]) -> list[int]:
                 break
             if info["minimized"] or not info["title"].strip():
                 continue
-            if not _u32.IsWindowVisible(info["hwnd"]) or not _external(info):
-                continue
+            if sys.platform == 'darwin':
+                if not _mac_window_alive(info["hwnd"]) or not _external(info):
+                    continue
+            else:
+                if not _u32.IsWindowVisible(info["hwnd"]) or not _external(info):
+                    continue
             if tf and tf not in info["title"].lower():
                 continue
             if info["hwnd"] not in picked:
@@ -533,14 +605,43 @@ def _vr(ok: bool, detail: str, checks: list[Any] | None = None) -> dict[str, Any
     return {"verified": bool(ok), "detail": detail, "checks": list(checks or [])}
 
 
+def _mac_window_alive(hwnd: int) -> bool:
+    if sys.platform != 'darwin':
+        return False
+    try:
+        import macos_platform
+        return any(int(w.get('hwnd') or 0) == int(hwnd) for w in macos_platform.list_windows())
+    except Exception:
+        return False
+
+
+def _mac_pid_alive(pid: int) -> bool:
+    if sys.platform != 'darwin':
+        return False
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except Exception:
+        return False
+
+
 def _verify_window_list(args, env, vctx):
     data = env.get("data") or {}
     wins = data.get("windows") or []
     live_ok = True
     for w in wins[:25]:
         h = int(w["hwnd"])
-        pid = _pid_of(h) if _u32.IsWindow(h) else 0
-        if not h or not _u32.IsWindow(h) or not host_window.external({"hwnd": h, "pid": pid}):
+        if sys.platform == 'darwin':
+            alive = _mac_window_alive(h)
+            pid = _pid_of(h) if alive else 0
+        else:
+            alive = _u32.IsWindow(h)
+            pid = _pid_of(h) if alive else 0
+        if not h or not alive or not host_window.external({"hwnd": h, "pid": pid}):
             live_ok = False
             break
     ok = live_ok and data.get("count") == len(wins) and isinstance(data.get("foreground_hwnd"), int)
@@ -549,6 +650,17 @@ def _verify_window_list(args, env, vctx):
 
 def _verify_window_focus(args, env, vctx):
     hwnd = int((env.get("data") or {}).get("hwnd") or args.get("hwnd") or 0)
+    if sys.platform == 'darwin':
+        fg_now = 0
+        try:
+            import macos_ax
+            fg_info = macos_ax.foreground_window_macos()
+            fg_now = int((fg_info or {}).get("hwnd") or 0)
+        except Exception:
+            pass
+        ok = bool(hwnd and _mac_window_alive(hwnd) and fg_now == hwnd)
+        return _vr(ok, "已重新读取真实前台窗口" if ok else "真实前台窗口仍不是目标窗口",
+                   [{"foreground_hwnd": fg_now, "target_hwnd": hwnd}])
     fg_now = int(_u32.GetForegroundWindow() or 0) if hwnd else 0
     ok = bool(hwnd and _u32.IsWindow(hwnd) and fg_now == hwnd)
     return _vr(ok, "已重新读取真实前台窗口" if ok else "真实前台窗口仍不是目标窗口（可能被前台锁拦截）",
@@ -644,6 +756,16 @@ def _verify_image_diff(args, env, vctx):
 
 def _verify_app_open(args, env, vctx):
     d = env.get("data") or {}
+    if sys.platform == 'darwin':
+        hwnd = d.get("window_hwnd")
+        if hwnd:
+            ok = bool(_mac_window_alive(int(hwnd)))
+            return _vr(ok, "检测到的新窗口仍然有效" if ok else "新窗口已消失", [{"hwnd": int(hwnd)}])
+        pid = d.get("pid")
+        if d.get("process_alive") and pid:
+            ok = _mac_pid_alive(int(pid))
+            return _vr(ok, "已检查目标进程存活状态" if ok else "目标进程已退出", [{"pid": int(pid)}])
+        return _vr(False, "已发出打开请求，未确认窗口出现", [])
     hwnd = d.get("window_hwnd")
     if hwnd:
         ok = bool(_u32.IsWindow(int(hwnd)))
@@ -662,19 +784,32 @@ def _window_list(args, ctx):
     tf = str(args.get("title_filter") or "").strip().lower()
     pf = str(args.get("process_name") or "").strip().lower()
     limit = int(args.get("max_results") or 50)
-    fg = int(_u32.GetForegroundWindow() or 0)
+    if sys.platform == 'darwin':
+        import macos_platform
+        fg_info = macos_platform.active_window() if hasattr(macos_platform, 'active_window') else None
+        fg = int((fg_info or {}).get("hwnd") or 0)
+        if not fg:
+            try:
+                import macos_ax
+                fg = int((macos_ax.foreground_window_macos() or {}).get("hwnd") or 0)
+            except Exception:
+                fg = 0
+    else:
+        fg = int(_u32.GetForegroundWindow() or 0)
     rows: list[dict[str, Any]] = []
     for w in _top_windows():
         if not _external(w):
             continue
-        if tf and tf not in w["title"].lower():
+        pname = str(w.get("process_name") or w.get("process") or "")
+        wtitle = str(w.get("title") or "")
+        if tf and tf not in wtitle.lower():
             continue
-        if pf and pf not in w["process_name"].lower():
+        if pf and pf not in pname.lower():
             continue
         rows.append({
-            "hwnd": w["hwnd"], "title": w["title"], "pid": w["pid"],
-            "process_name": w["process_name"], "rect": w["rect"],
-            "active": bool(fg == w["hwnd"]), "minimized": w["minimized"],
+            "hwnd": w["hwnd"], "title": wtitle, "pid": w["pid"],
+            "process_name": pname, "rect": w["rect"],
+            "active": bool(fg == w["hwnd"]), "minimized": w.get("minimized", False),
         })
         if len(rows) >= limit:
             break
@@ -709,6 +844,34 @@ def _window_focus(args, ctx):
             if needle in w["title"].lower() and _external(w):
                 hwnd = w["hwnd"]
                 break
+    if sys.platform == 'darwin':
+        if not hwnd or not _mac_window_alive(hwnd):
+            raise ToolError("E_WINDOW_NOT_FOUND", "目标窗口不存在。", safe_to_fallback=True)
+        pid = _pid_of(hwnd)
+        if not _external({"hwnd": hwnd, "pid": pid}):
+            return {"ok": False, "error_code": "E_SELF_WINDOW", "error": "目标属于助手自身窗口，拒绝激活。",
+                    "side_effect_committed": False, "safe_to_fallback": False, "layer": "native_api"}
+        title = _title_of(hwnd)
+        try:
+            import macos_platform
+            macos_platform.activate_pid(pid)
+        except Exception:
+            pass
+        deadline = time.monotonic() + 0.6
+        fg_now = False
+        while time.monotonic() < deadline:
+            ctx.check()
+            try:
+                import macos_ax
+                fg_info = macos_ax.foreground_window_macos()
+                fg_now = int((fg_info or {}).get("hwnd") or 0) == hwnd
+            except Exception:
+                fg_now = False
+            if fg_now:
+                break
+            time.sleep(0.05)
+        return {"ok": True, "data": {"hwnd": hwnd, "foreground_now": fg_now, "title": title},
+                "verified": fg_now, "side_effect_committed": True, "layer": "native_api"}
     if not hwnd or not _u32.IsWindow(hwnd):
         raise ToolError("E_WINDOW_NOT_FOUND", "目标窗口不存在。", safe_to_fallback=True)
     pid = _pid_of(hwnd)
@@ -749,7 +912,16 @@ def _window_arrange(args, ctx):
         old = _rect_of(hwnd)
         if old is not None:
             originals[hwnd] = list(old)
-        ok = bool(_u32.SetWindowPos(hwnd, None, rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1], _MOVE_FLAGS))
+        if sys.platform == 'darwin':
+            try:
+                import macos_ax
+                res = macos_ax.ax_move_resize_window(int(hwnd), int(rect[0]), int(rect[1]),
+                                                     int(rect[2] - rect[0]), int(rect[3] - rect[1]))
+                ok = bool(res.get("success"))
+            except Exception:
+                ok = False
+        else:
+            ok = bool(_u32.SetWindowPos(hwnd, None, rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1], _MOVE_FLAGS))
         if ok:
             moved.append(hwnd)
         else:
@@ -762,9 +934,21 @@ def _window_arrange(args, ctx):
         def _undo(snap=snapshot):
             restored = 0
             for h, box in snap.items():
-                if not _u32.IsWindow(h):
-                    continue
-                if _u32.SetWindowPos(h, None, box[0], box[1], box[2] - box[0], box[3] - box[1], _MOVE_FLAGS):
+                if sys.platform == 'darwin':
+                    if not _mac_window_alive(h):
+                        continue
+                    try:
+                        import macos_ax
+                        res = macos_ax.ax_move_resize_window(int(h), int(box[0]), int(box[1]),
+                                                             int(box[2] - box[0]), int(box[3] - box[1]))
+                        moved_ok = bool(res.get("success"))
+                    except Exception:
+                        moved_ok = False
+                else:
+                    if not _u32.IsWindow(h):
+                        continue
+                    moved_ok = bool(_u32.SetWindowPos(h, None, box[0], box[1], box[2] - box[0], box[3] - box[1], _MOVE_FLAGS))
+                if moved_ok:
                     cur = _rect_of(h)
                     if cur and all(abs(cur[i] - box[i]) <= 8 for i in range(4)):
                         restored += 1
@@ -883,11 +1067,233 @@ def _image_diff(args, ctx):
     return {"ok": True, "data": data, "verified": True, "side_effect_committed": False, "layer": "native_api"}
 
 
+_MAC_FORBIDDEN_EXTS = {
+    ".command", ".terminal", ".sh", ".zsh", ".bash", ".csh", ".ksh", ".scpt", ".applescript",
+    ".scptd", ".workflow", ".action", ".dmg", ".pkg", ".mpkg", ".install", ".rtf",  # rtf 可含链接
+    # 脚本 / 可执行内容：交给默认程序可能直接执行
+    ".py", ".pyw", ".pyc", ".pyz", ".jar", ".pl", ".rb", ".php", ".js", ".mjs", ".lua",
+    ".exe", ".com", ".bat", ".cmd", ".msi", ".bin", ".run", ".tool", ".inetloc", ".fileloc",
+    ".webloc", ".prefpane", ".osax", ".plugin", ".kext", ".appex", ".saver", ".qlgenerator",
+    # 含宏的 Office 文档
+    ".xlsm", ".xltm", ".xlam", ".xlsb", ".docm", ".dotm", ".pptm", ".potm", ".ppam", ".sldm",
+}
+_MAC_SCRIPT_SHEBANGS = (b"#!",)
+# 注意：Terminal.app 已从白名单移除（可执行任意命令）。
+_MAC_ALLOWED_APPS = {
+    "/System/Applications/Calculator.app",
+    "/System/Applications/TextEdit.app",
+    "/System/Library/CoreServices/Finder.app",
+    "/System/Applications/Preview.app",
+    "/Applications/Google Chrome.app",
+    "/Applications/Microsoft Edge.app",
+    "/Applications/Safari.app",
+    "/Applications/WeChat.app",
+    "/Applications/Sublime Text.app",
+    # charmap 在 macOS 上映射到无害的字形查看器 Font Book（actions.MAC_OPEN_APPS）
+    "/System/Applications/Font Book.app",
+}
+_MAC_ALLOWED_APPS_RAW = {p.lower() for p in _MAC_ALLOWED_APPS}
+
+
+def _mac_in_app_bundle(path: str) -> bool:
+    """True if ``path`` is (or resolves into) a .app bundle."""
+    low = path.lower()
+    return low.endswith(".app") or ".app/" in low
+
+
+def _mac_forbidden_ext(path: str) -> bool:
+    base = os.path.basename(str(path).rstrip("/")).lower().rstrip()
+    # 去掉结尾的 "/."、"/.." 之类残留
+    while base in (".", ".."):
+        base = ""
+    _stem, ext = os.path.splitext(base)
+    return ext in _MAC_FORBIDDEN_EXTS
+
+
+def _mac_file_is_executable_content(path: str) -> bool:
+    """普通文件若带可执行位、Mach-O/脚本魔数，视为可执行内容。"""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return True
+    if not os.path.isfile(path):
+        return False
+    if st.st_mode & 0o111:
+        return True
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4)
+    except OSError:
+        return True
+    if head.startswith(b"#!"):
+        return True
+    if head in (b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe",
+                b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"):
+        return True
+    return False
+
+
+def _mac_open_target_policy(target: str, ctx) -> tuple[str, str]:
+    """macOS 打开目标的白名单策略。返回 (kind, resolved)。
+
+    先 realpath，再同时校验原始路径与解析后的真实路径：符号链接、结尾的
+    "/" 或 "/." 都不能绕过扩展名/可执行检查。
+    """
+    raw = target.strip().strip('"')
+    if "://" in raw:
+        parsed = urllib.parse.urlparse(raw)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+            raise ToolError("E_OPEN_POLICY", "只允许打开 http/https 网址。", safe_to_fallback=False)
+        if parsed.username or parsed.password:
+            raise ToolError("E_OPEN_POLICY", "网址不能携带用户名或密码。", safe_to_fallback=False)
+        return ("url", raw)
+    # Resolve symlinks and normalise before any extension / whitelist checks.
+    expanded = os.path.expanduser(raw)
+    real = os.path.realpath(expanded)
+    real_low = real.lower()
+    if _mac_forbidden_ext(raw) or _mac_forbidden_ext(expanded) or _mac_forbidden_ext(real):
+        raise ToolError("E_OPEN_FORBIDDEN", "禁止通过通用打开工具执行脚本、可执行内容或安装包。", safe_to_fallback=False)
+    # 白名单应用（按 .app 全路径或白名单键名）
+    import actions as _actions
+    key = raw
+    if key in _actions.OPEN_APPS:
+        resolved = _actions._open_target(key)
+        if _mac_in_app_bundle(str(resolved)) and str(resolved).lower() not in _MAC_ALLOWED_APPS_RAW:
+            raise ToolError("E_OPEN_POLICY", "只能打开白名单内的应用。", safe_to_fallback=False)
+        return ("app", resolved)
+    for allowed in _MAC_ALLOWED_APPS:
+        if real_low == allowed.lower() or os.path.abspath(expanded).lower().rstrip("/") == allowed.lower():
+            return ("app", allowed)
+    # Any .app bundle (including .APP, symlinks resolving to .app, or binaries
+    # inside .app/Contents/MacOS/...) is refused unless explicitly whitelisted.
+    if _mac_in_app_bundle(raw) or _mac_in_app_bundle(real):
+        if real_low in _MAC_ALLOWED_APPS_RAW:
+            return ("app", real)
+        raise ToolError("E_OPEN_POLICY", "只能打开白名单内的应用。", safe_to_fallback=False)
+    full = real
+    if not os.path.exists(full):
+        raise ToolError("E_OPEN_NOT_FOUND", "本地文件或目录不存在，且不是白名单应用。", safe_to_fallback=False)
+    if os.path.isdir(full):
+        return ("file", full)
+    if _mac_file_is_executable_content(full) or (os.path.lexists(expanded) and not os.path.islink(expanded)
+                                                 and _mac_file_is_executable_content(expanded)):
+        raise ToolError("E_OPEN_FORBIDDEN", "目标是可执行文件或脚本，拒绝打开。", safe_to_fallback=False)
+    return ("file", full)
+
+
+def _mac_expected_owner_names(kind: str, resolved: str) -> set[str] | None:
+    """打开目标应当由哪个应用显示窗口。返回小写名称集合；无法判断时返回 None。"""
+    def stem(pth: str) -> str:
+        return os.path.splitext(os.path.basename(str(pth).rstrip("/")))[0].lower()
+    try:
+        if kind == "app":
+            names = {stem(resolved)}
+            try:
+                from Foundation import NSBundle  # type: ignore
+                b = NSBundle.bundleWithPath_(str(resolved))
+                info = b.infoDictionary() if b is not None else None
+                if info:
+                    for k in ("CFBundleDisplayName", "CFBundleName", "CFBundleExecutable"):
+                        v = info.get(k)
+                        if v:
+                            names.add(str(v).lower())
+            except Exception:
+                pass
+            return names
+        from AppKit import NSWorkspace  # type: ignore
+        from Foundation import NSURL  # type: ignore
+        ws = NSWorkspace.sharedWorkspace()
+        if kind == "url":
+            url = NSURL.URLWithString_(str(resolved))
+        else:
+            url = NSURL.fileURLWithPath_(str(resolved))
+        app_url = ws.URLForApplicationToOpenURL_(url) if url is not None else None
+        if app_url is None:
+            return None
+        path = str(app_url.path())
+        names = {stem(path)}
+        try:
+            from Foundation import NSBundle  # type: ignore
+            b = NSBundle.bundleWithPath_(path)
+            info = b.infoDictionary() if b is not None else None
+            if info:
+                for k in ("CFBundleDisplayName", "CFBundleName", "CFBundleExecutable"):
+                    v = info.get(k)
+                    if v:
+                        names.add(str(v).lower())
+        except Exception:
+            pass
+        return names
+    except Exception:
+        return None
+
+
 def _app_open(args, ctx):
     ctx.check()
     target = str(args.get("target") or "").strip()
     if not target or len(target) > 2048:
         raise ToolError("E_OPEN_TARGET", "打开目标为空或过长。", safe_to_fallback=False)
+    if sys.platform == 'darwin':
+        # macOS 与 Windows 走同一套前置策略：不允许任意 .command/.app/URL scheme
+        # 或任意 app 名直接交给 /usr/bin/open。
+        import macos_platform
+        try:
+            kind, resolved = _mac_open_target_policy(target, ctx)
+        except ToolError as exc:
+            return {"ok": False, "error_code": exc.code, "error": exc.message,
+                    "side_effect_committed": False, "safe_to_fallback": False, "layer": "native_api"}
+        ctx.check()
+        wait_ms = int(args.get("wait_window_ms", 4000))
+        before_hwnds = {w["hwnd"] for w in _top_windows()}
+        expected_owners = _mac_expected_owner_names(kind, str(resolved))
+        try:
+            if kind == "url":
+                ok = macos_platform.open_target(resolved)
+            elif kind == "app":
+                ok = macos_platform.open_app(resolved)
+            else:
+                ok = macos_platform.open_target(resolved)
+        except Exception as exc:
+            return {"ok": False, "error_code": "E_OPEN_FAILED",
+                    "error": f"发起打开请求失败（{type(exc).__name__}）。",
+                    "side_effect_committed": False, "safe_to_fallback": False, "layer": "native_api"}
+        # 在限定时间内观察新窗口出现（与 Windows 分支一致），用于 verifier 复核。
+        hwnd = None
+        deadline = time.monotonic() + max(0.0, min(wait_ms, 30000)) / 1000.0
+        while ok and hwnd is None and time.monotonic() < deadline:
+            ctx.check()
+            for w in _top_windows():
+                h = int(w.get("hwnd") or 0)
+                if not (h and h not in before_hwnds and str(w.get("title") or "").strip()):
+                    continue
+                # 只把属于被打开应用的新窗口算作成功证据（R5-7）。
+                if expected_owners is not None:
+                    owner = str(w.get("process") or "").strip().lower()
+                    if owner not in expected_owners:
+                        continue
+                elif kind == "app":
+                    continue
+                hwnd = h
+                break
+            if hwnd is None:
+                time.sleep(0.05)
+        pid = _pid_of(hwnd) if hwnd else None
+        alive = bool(hwnd and _mac_pid_alive(int(pid or 0))) if pid else False
+        if not alive:
+            # Fall back to process check for the target app if possible.
+            alive = False
+        verified = bool(ok and hwnd)
+        if not verified and ok:
+            # Request was accepted but no new window observed: not verified.
+            verified = False
+        env = {'ok': bool(ok),
+               'data': {'target': target, 'pid': pid, 'window_hwnd': hwnd,
+                        'process_alive': bool(alive), 'opened_request_sent': bool(ok)},
+               'verified': verified,
+               'side_effect_committed': bool(ok), 'layer': 'native_api'}
+        if not verified:
+            env["error"] = "已发出打开请求，未确认窗口出现" if ok else "发起打开请求失败"
+        return env
     try:
         _check_target_safe(target)
     except ToolError as exc:

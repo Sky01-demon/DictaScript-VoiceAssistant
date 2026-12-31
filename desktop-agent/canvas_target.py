@@ -6,6 +6,7 @@ never be silently redirected. No screenshot or focus change is required.
 from __future__ import annotations
 
 import ctypes
+import sys
 import os
 import time
 from ctypes import wintypes as wt
@@ -18,35 +19,38 @@ _CANVAS_INSET = 12
 _BAR_CLEARANCE = 14
 _BAR_TITLE = VOICE_NAME
 _MOVE_FLAGS = 0x0001 | 0x0004 | 0x0010  # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
-_u = ctypes.WinDLL('user32', use_last_error=True)
-_k = ctypes.WinDLL('kernel32', use_last_error=True)
-_u.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
-_u.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
-_u.WindowFromPoint.argtypes = [wt.POINT]
-_u.WindowFromPoint.restype = wt.HWND
-_u.GetAncestor.argtypes = [wt.HWND, wt.UINT]
-_u.GetAncestor.restype = wt.HWND
-_u.GetForegroundWindow.restype = wt.HWND
-_u.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
-_u.FindWindowW.restype = wt.HWND
-_u.IsWindowVisible.argtypes = [wt.HWND]
-_u.IsIconic.argtypes = [wt.HWND]
-_u.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
-_u.IsWindow.argtypes = [wt.HWND]
-_u.IsWindow.restype = wt.BOOL
-_u.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
-_u.GetWindowThreadProcessId.restype = wt.DWORD
-_u.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int,
-                           ctypes.c_int, ctypes.c_int, ctypes.c_uint]
-_u.SetWindowPos.restype = wt.BOOL
-_k.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
-_k.OpenProcess.restype = wt.HANDLE
-_k.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
-_k.QueryFullProcessImageNameW.restype = wt.BOOL
-_k.CloseHandle.argtypes = [wt.HANDLE]
-_k.CloseHandle.restype = wt.BOOL
+if sys.platform == "win32":
+    _u = ctypes.WinDLL('user32', use_last_error=True)
+    _k = ctypes.WinDLL('kernel32', use_last_error=True)
+    _u.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+    _u.ClientToScreen.argtypes = [wt.HWND, ctypes.POINTER(wt.POINT)]
+    _u.WindowFromPoint.argtypes = [wt.POINT]
+    _u.WindowFromPoint.restype = wt.HWND
+    _u.GetAncestor.argtypes = [wt.HWND, wt.UINT]
+    _u.GetAncestor.restype = wt.HWND
+    _u.GetForegroundWindow.restype = wt.HWND
+    _u.FindWindowW.argtypes = [wt.LPCWSTR, wt.LPCWSTR]
+    _u.FindWindowW.restype = wt.HWND
+    _u.IsWindowVisible.argtypes = [wt.HWND]
+    _u.IsIconic.argtypes = [wt.HWND]
+    _u.GetWindowRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+    _u.IsWindow.argtypes = [wt.HWND]
+    _u.IsWindow.restype = wt.BOOL
+    _u.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+    _u.GetWindowThreadProcessId.restype = wt.DWORD
+    _u.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int,
+                               ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+    _u.SetWindowPos.restype = wt.BOOL
+    _k.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    _k.OpenProcess.restype = wt.HANDLE
+    _k.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
+    _k.QueryFullProcessImageNameW.restype = wt.BOOL
+    _k.CloseHandle.argtypes = [wt.HANDLE]
+    _k.CloseHandle.restype = wt.BOOL
 
 
+else:
+    _u = _k = None
 class Obstructed(Exception):
     pass
 
@@ -346,3 +350,37 @@ def check_before_press(action, x, y, points):
             raise Obstructed('画布已移动或被遮挡，请确认画布后再试。')
     elif bar and _overlaps((x, y, x, y), bar, margin=0):
         raise Obstructed('拖拽起点被语音浮窗遮挡，请先移开浮窗。')
+
+
+if sys.platform != "win32":
+    # macOS/其他平台没有 Win32 客户区/工作区/浮窗停放 API：整条画布守卫直接跳过，
+    # 不阻断拖拽动作，也绝不执行依赖 user32 的逻辑。同时禁止直接调用依赖 Win32
+    # 句柄/进程的 helper（防止上层误调用时触发 NoneType 崩溃）。
+    def root_at(x, y):  # noqa: D103
+        return 0
+
+    def bar_rect():  # noqa: D103
+        return None
+
+    def _unsupported(name):  # noqa: D103
+        def _fn(*_a, **_k):
+            raise Obstructed(f"当前平台不支持 {name}（仅 Windows 提供 Win32 画布守卫）。")
+        return _fn
+
+    _rect_of = _unsupported("_rect_of")
+    _process_exe = _unsupported("_process_exe")
+
+    def plan(action, size):  # noqa: D103
+        from actions import screen_size as current_screen_size
+        # 保留尺度检查（纯 Python，不依赖 Win32），其余停放逻辑因缺少 user32 跳过。
+        if tuple(int(v) for v in size) != tuple(int(v) for v in current_screen_size()):
+            raise Obstructed("屏幕像素尺度发生变化，未落笔；请松开缩放后重试。")
+        action.pop("_bar_shift", None)
+        action.pop("_bar_shift_active", None)
+        return action
+
+    def check_before_press(action, x, y, points):  # noqa: D103
+        return None
+
+    def restore_bar(action):  # noqa: D103
+        return True, ""
