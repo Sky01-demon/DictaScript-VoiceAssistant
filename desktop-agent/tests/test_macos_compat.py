@@ -155,7 +155,8 @@ class MacOSCompatTests(unittest.TestCase):
             obs = tools_desktop._desktop_observe({"hwnd": wins[0]["hwnd"], "max_nodes": 20}, _Ctx())
             self.assertTrue(obs["ok"])
             self.assertEqual(obs["layer"], "ax")
-            self.assertEqual(obs["data"]["platform"], "darwin")
+            # output_schema 不含 platform（additionalProperties:false），改为核对 schema 内字段
+            self.assertIn("elements", obs["data"])
             v = tools_desktop._verify_desktop_observe({}, obs, None)
             self.assertTrue(v["verified"])
 
@@ -196,7 +197,9 @@ class MacOSCompatTests(unittest.TestCase):
             self.assertTrue(vw["verified"], vw)
             ares = tools_office._office_sheet_append({"path": xlsx, "rows": [["王五", 92]]}, ctx)
             self.assertTrue(ares["ok"])
-            self.assertEqual(ares["data"]["row_count"], 3)
+            # schema 字段是 total_rows（row_count 会被 additionalProperties:false 拒绝）
+            self.assertEqual(ares["data"]["total_rows"], 3)
+            self.assertEqual(ares["data"]["added"], 1)
             rres = tools_office._office_sheet_read({"path": xlsx}, ctx)
             self.assertTrue(rres["ok"])
             self.assertEqual(rres["data"]["row_count"], 3)

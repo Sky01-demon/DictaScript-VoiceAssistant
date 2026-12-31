@@ -298,9 +298,25 @@ def pid_for_hwnd(hwnd: int) -> int:
 
 def _ax_root_for_window(hwnd: int, pid: int | None = None) -> tuple[Any, int]:
     info = window_info_macos(hwnd) if hwnd else None
+    if hwnd and info is None:
+        # hwnd 已过期/不存在：绝不回退到前台应用或同 pid 的其它窗口 —— 那样会
+        # 静默操作到用户没指定的窗口。fail-closed 返回空根。
+        return None, 0
     resolved_pid = int(pid or (info["pid"] if info else 0) or pid_for_hwnd(hwnd))
     if resolved_pid <= 0:
         return None, 0
+    # 同一 pid 下的窗口：必须按 hwnd 对应的窗口匹配，匹配不到就不操作。
+    target_title = (info or {}).get("title", "")
+    _wins = _ax_attr(AS.AXUIElementCreateApplication(resolved_pid), "AXWindows")
+    if hwnd and _wins:
+        exact = [w for w in _wins if str(_ax_attr(w, "AXTitle") or "") == target_title]
+        if len(exact) == 1:
+            return exact[0], resolved_pid
+        if not exact and target_title:
+            matched = [w for w in _wins if target_title in str(_ax_attr(w, "AXTitle") or "")]
+            if len(matched) == 1:
+                return matched[0], resolved_pid
+        # 无法唯一确定 hwnd 对应窗口时，不在其余窗口里猜。
     app_el = AS.AXUIElementCreateApplication(resolved_pid)
     # Try to find the matching AXWindow by title or focused window
     wins = _ax_attr(app_el, "AXWindows")

@@ -42,9 +42,11 @@ DIRECT_FILE_URLS = {
         "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt",
         "https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt",
     ],
+    # 只保留与锁定 SHA-256 一致的官方 release 产物。
+    # （snakers4/silero-vad 的 v4.0 文件是另一个 artifact，1,807,522 B /
+    #  a35ebf52…，与锁定的 643,854 B / 9e2449e1… 不符，已移除。）
     "silero_vad.onnx": [
         "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
-        "https://raw.githubusercontent.com/snakers4/silero-vad/v4.0/files/silero_vad.onnx",
     ],
 }
 
@@ -91,7 +93,12 @@ def _download_with_fallback(urls: list[str], dest: Path, label: str) -> str:
     raise RuntimeError(f"All mirrors failed for {label}: {last_err}")
 
 
-def _verify_file(path: Path, name: str, *, strict_sha: bool) -> bool:
+def _verify_file(path: Path, name: str, *, strict_sha: bool = True) -> bool:
+    """校验文件 SHA-256。
+
+    默认 fail-closed：哈希不符直接报错，绝不接受被替换/损坏的模型文件。
+    strict_sha 参数保留仅为兼容旧调用方，不再用于放宽校验。
+    """
     if not path.is_file() or path.stat().st_size == 0:
         return False
     got = sha256_file(path)
@@ -100,10 +107,10 @@ def _verify_file(path: Path, name: str, *, strict_sha: bool) -> bool:
         print(f"  [ok] {name}: {path.stat().st_size:,} bytes, SHA-256 matched ({got[:16]}...)", flush=True)
         return True
     if exp:
-        msg = f"  [warn] {name}: SHA-256 mismatch (got {got[:16]}..., expected {exp[:16]}...)"
-        if strict_sha:
-            raise RuntimeError(msg)
-        print(msg, flush=True)
+        raise RuntimeError(
+            f"{name}: SHA-256 mismatch (got {got[:16]}..., expected {exp[:16]}...) — "
+            "拒绝使用该文件。请删除后重新下载。"
+        )
     return True
 
 

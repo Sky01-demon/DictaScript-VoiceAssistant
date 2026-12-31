@@ -406,53 +406,51 @@ else:
 
     def _mac_list_windows(include_invisible: bool = False, include_untitled: bool = False,
                           only_top_level: bool = True) -> list[dict]:
+        """复用 desktop-agent/macos_ax 的 CGWindowNumber 体系，保证 hwnd 与工具层一致。
+
+        两套枚举若各用各的 hwnd（例如 pid*1000+idx），工具层拿到的 hwnd 会在
+        windows.list_windows() 里查不到 —— 这正是 review 指出的 hwnd 不一致问题。
+        """
         if not _IS_MACOS:
             return []
         try:
-            import Quartz  # type: ignore
-            opts = Quartz.kCGWindowListExcludeDesktopElements
-            if not include_invisible:
-                opts |= Quartz.kCGWindowListOptionOnScreenOnly
-            raw = Quartz.CGWindowListCopyWindowInfo(opts, Quartz.kCGNullWindowID) or []
-            front_pid = _mac_frontmost_pid()
-            items: list[dict] = []
-            seen_per_pid: dict[int, int] = {}
-            for w in raw:
-                layer = int(w.get("kCGWindowLayer", 0) or 0)
-                if only_top_level and layer != 0:
-                    continue
-                pid = int(w.get("kCGWindowOwnerPID", 0) or 0)
-                if pid <= 0:
-                    continue
-                pname = str(w.get("kCGWindowOwnerName", "") or "")
-                wtitle = str(w.get("kCGWindowName", "") or "")
-                b = w.get("kCGWindowBounds") or {}
-                x = int(round(float(b.get("X", 0) or 0)))
-                y = int(round(float(b.get("Y", 0) or 0)))
-                width = int(round(float(b.get("Width", 0) or 0)))
-                height = int(round(float(b.get("Height", 0) or 0)))
-                if not include_invisible and (width <= 1 or height <= 1):
-                    continue
-                if not include_untitled and not wtitle.strip():
-                    continue
-                idx = seen_per_pid.get(pid, 0) + 1
-                seen_per_pid[pid] = idx
-                hwnd = pid * 1000 + idx
-                items.append({
-                    "hwnd": hwnd,
-                    "title": wtitle or pname,
-                    "className": pname,
-                    "pid": pid,
-                    "processName": pname,
-                    "bounds": {"x": x, "y": y, "width": width, "height": height},
-                    "visible": width > 0 and height > 0,
-                    "minimized": False,
-                    "maximized": False,
-                    "active": (pid == front_pid and idx == 1),
-                })
-            return items
+            from macos_ax import list_windows_macos  # type: ignore
+        except Exception:
+            try:
+                import macos_ax  # type: ignore
+                list_windows_macos = macos_ax.list_windows_macos
+            except Exception:
+                return []
+        try:
+            rows = list_windows_macos(include_minimized=True)
         except Exception:
             return []
+        items: list[dict] = []
+        for w in rows:
+            try:
+                rect = w.get("rect") or [0, 0, 0, 0]
+                x0, y0, x1, y1 = (int(v) for v in rect)
+                title = str(w.get("title") or "")
+                if not include_untitled and not title.strip():
+                    continue
+                width, height = max(0, x1 - x0), max(0, y1 - y0)
+                if not include_invisible and (width <= 1 or height <= 1):
+                    continue
+                items.append({
+                    "hwnd": int(w.get("hwnd") or 0),
+                    "title": title,
+                    "className": str(w.get("class") or w.get("proc") or ""),
+                    "pid": int(w.get("pid") or 0),
+                    "processName": str(w.get("proc") or ""),
+                    "bounds": {"x": x0, "y": y0, "width": width, "height": height},
+                    "visible": bool(w.get("visible", True)),
+                    "minimized": bool(w.get("minimized", False)),
+                    "maximized": False,
+                    "active": False,
+                })
+            except Exception:
+                continue
+        return items
 
     def _rect(hwnd: int) -> dict:
         try:

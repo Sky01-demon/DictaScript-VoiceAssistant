@@ -714,6 +714,17 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
         return None
 
     def _rect(self) -> tuple[int, int, int, int] | None:
+        if sys.platform == "darwin" and user32 is None:
+            try:
+                if self.window is None:
+                    return None
+                x, y = int(self.window.x), int(self.window.y)
+                w, h = int(self.window.width), int(self.window.height)
+                if w <= 0 or h <= 0:
+                    return None
+                return x, y, w, h
+            except Exception:
+                return None
         h = self._resolve_hwnd()
         if not h:
             return None
@@ -754,6 +765,22 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
 
     def _set_geometry(self, x: int, y: int, w: int, h: int, *, topmost: bool = True,
                       show: bool = False, refresh_frame: bool = False, move_only: bool = False) -> bool:
+        if sys.platform == "darwin" and user32 is None:
+            # macOS：pywebview 的 resize/move（Cocoa NSWindow）。
+            # 单测会 mock user32 来验证 Windows 几何逻辑，此时仍走原路径。
+            if self.window is None:
+                return False
+            try:
+                target_w, target_h = max(36, int(w)), max(36, int(h))
+                if move_only:
+                    self.window.move(int(x), int(y))
+                    return True
+                self.window.resize(target_w, target_h)
+                self.window.move(int(x), int(y))
+                return True
+            except Exception as exc:  # noqa: BLE001
+                _error_log(f"macOS _set_geometry failed: {exc}")
+                return False
         hwnd = self._resolve_hwnd()
         if not hwnd:
             return False
@@ -1591,6 +1618,15 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
             "config_path": self.config_path or self.cfg.get("config_path") or "",
             "data_dir": str(self.cfg.get("data_dir") or ""),
             "ready": True,
+            # macOS 没有全局热键（Windows RegisterHotKey 专属）：UI 据此隐藏
+            # Ctrl+Alt+Q / Ctrl+Alt+D 的宣传文案，改提示用面板按钮。
+            "native_hotkeys": (
+                # stop=True：Ctrl+Alt+Q / 双 Esc 在 macOS 上由 CGEventSource
+                # 轮询驱动（见 actions.StopController），可用；voice=False：
+                # Ctrl+Alt+D 的全局注册是 Windows RegisterHotKey 专属。
+                {"disabled": False, "voice": False, "stop": True}
+                if sys.platform != "win32" else None
+            ),
         }
 
     # ------------------------------------------------------------------ JS API
@@ -5120,6 +5156,20 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
         return {"ok": True, "compact": bool(compact), "state": self.get_state()}
 
     def minimize(self) -> dict[str, Any]:
+        if sys.platform == "darwin" and user32 is None:
+            # macOS 没有 user32：用 pywebview 的原生窗口做最小化/隐藏。
+            ok = False
+            try:
+                native = getattr(self.window, "native", None)
+                if native is not None and hasattr(native, "miniaturize_"):
+                    native.miniaturize_(None)
+                    ok = True
+                elif self.window is not None and hasattr(self.window, "minimize"):
+                    self.window.minimize()
+                    ok = True
+            except Exception as exc:  # noqa: BLE001
+                _error_log(f"macOS minimize failed: {exc}")
+            return {"ok": ok}
         h = self._resolve_hwnd()
         if h:
             try:
@@ -5176,6 +5226,17 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
 
     def close_window(self) -> dict[str, Any]:
         self._shutdown()
+        if sys.platform == "darwin" and user32 is None:
+            # macOS：pywebview 的 window.destroy() 真正销毁 Cocoa 窗口。
+            try:
+                if self.window is not None and hasattr(self.window, "destroy"):
+                    self.window.destroy()
+                else:
+                    native = getattr(self.window, "native", None)
+                    if native is not None and hasattr(native, "close"):
+                        native.close()
+            except Exception as exc:  # noqa: BLE001
+                _error_log(f"macOS close_window failed: {exc}")
         h = self._resolve_hwnd()
         if h:
             try:

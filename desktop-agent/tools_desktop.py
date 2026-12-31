@@ -282,22 +282,27 @@ def _desktop_observe(args: dict[str, Any], ctx) -> dict[str, Any]:
     if sys.platform == "darwin":
         import macos_ax, macos_platform
         guidance = macos_ax.accessibility_guidance()
+        if not guidance.get("trusted"):
+            return {"ok": False, "error": guidance.get("message") or "需要辅助功能权限",
+                    "error_code": "E_ACCESSIBILITY_REQUIRED"}
         raw_els = macos_ax.snapshot_ax_elements(hwnd, max_nodes=max_nodes, timeout=10.0)
         els: list[dict[str, Any]] = []
         for idx, el in enumerate(raw_els, start=1):
+            # 输出字段必须严格落在 desktop_observe 的 output_schema 内
+            # （elem_props 只允许 ref/name/role/automation_id/rect/enabled/
+            # offscreen/is_password/value），多余字段会被 validate_json 拒绝。
             item: dict[str, Any] = {
                 "ref": f"e{idx}",
-                "name": el.get("name", ""),
-                "role": el.get("role", "Unknown"),
-                "ax_role": el.get("ax_role", ""),
-                "automation_id": el.get("automation_id", ""),
+                "name": str(el.get("name", "")),
+                "role": str(el.get("role") or "Unknown"),
+                "automation_id": str(el.get("automation_id", "") or ""),
                 "rect": list(el.get("rect") or [0, 0, 0, 0]),
                 "enabled": bool(el.get("enabled", True)),
                 "offscreen": bool(el.get("offscreen", False)),
                 "is_password": bool(el.get("is_password", False)),
             }
-            if not item["is_password"] and "value" in el:
-                item["value"] = el["value"]
+            if not item["is_password"] and el.get("value") is not None:
+                item["value"] = str(el["value"])
             els.append(item)
         with _REFS_LOCK:
             for el in els:
@@ -316,9 +321,6 @@ def _desktop_observe(args: dict[str, Any], ctx) -> dict[str, Any]:
             "elements": els,
             "element_count": len(els),
             "screen_size": [int(sw), int(sh)],
-            "accessibility_trusted": guidance["trusted"],
-            "accessibility_guidance": guidance["message"],
-            "platform": "darwin",
         }
         return {"ok": True, "data": data, "verified": True, "side_effect_committed": False,
                 "layer": "ax", "layer_attempts": [{"layer": "ax", "ok": True, "committed": False}]}
@@ -498,14 +500,15 @@ def _uia_invoke(args: dict[str, Any], ctx) -> dict[str, Any]:
             return _fail("E_AMBIGUOUS", f"匹配到 {res.get('count')} 个同名控件，拒绝盲点第一个。", "ax", committed=False, fallback=False)
         if st != "done":
             return _fail("E_NO_PATTERN", "目标控件不支持 AXPress/点击操作，未执行动作。", "ax", committed=False, fallback=True)
+        # output_schema 只允许 hwnd/method/target_name/effect_verified
+        effect_verified = bool(res.get("state_ok", True))
         data = {
             "hwnd": hwnd,
-            "target_name": res.get("target_name", ""),
-            "role": res.get("role", ""),
-            "method": res.get("method", "ax_axpress"),
-            "state_ok": bool(res.get("state_ok", True)),
+            "target_name": str(res.get("target_name", "") or ""),
+            "method": str(res.get("method", "ax_axpress") or "ax_axpress"),
+            "effect_verified": effect_verified,
         }
-        return {"ok": True, "data": data, "verified": bool(res.get("state_ok", True)),
+        return {"ok": True, "data": data, "verified": effect_verified,
                 "side_effect_committed": True, "layer": "ax",
                 "layer_attempts": [{"layer": "ax", "ok": True, "committed": True}]}
     target_name = str(args.get("target_name") or "") or None
@@ -602,6 +605,16 @@ def _uia_invoke(args: dict[str, Any], ctx) -> dict[str, Any]:
 def _verify_uia_invoke(args, env, vctx):
     d = env.get("data") or {}
     hwnd = int(d.get("hwnd") or args.get("hwnd") or 0)
+    if sys.platform == "darwin":
+        import macos_ax
+        live = bool(hwnd and macos_ax.window_info_macos(hwnd))
+        if not live:
+            return _vr(False, "目标窗口已不存在", [])
+        if args.get("expect_text"):
+            found = macos_ax.ax_window_has_text(hwnd, str(args["expect_text"]))
+            return _vr(found, "已重新扫描 AX 文本核对 expect_text", [{"expect_found": found}])
+        ok = bool(env.get("verified"))
+        return _vr(ok, "窗口存活；AX 动作结果以 state_ok 为准", [{"window_alive": live, "method": d.get("method")}])
     live = bool(hwnd and _u32.IsWindow(hwnd))
     if not live:
         return _vr(False, "目标窗口已不存在", [])
@@ -613,6 +626,31 @@ def _verify_uia_invoke(args, env, vctx):
 
 
 # --------------------------------------------------------------------------- uia_set_text
+
+def _mac_readback(hwnd: int, target_name: str | None, automation_id: str | None):
+    """macOS：从 AX 树重读唯一非密码可写控件的文本（供 _verify_uia_set_text 使用）。"""
+    try:
+        import macos_ax
+        els = macos_ax.snapshot_ax_elements(hwnd, max_nodes=200, timeout=6.0)
+    except Exception:
+        return False, None
+    hit = None
+    for el in els:
+        if el.get("is_password"):
+            continue
+        nm = str(el.get("name") or "")
+        aid = str(el.get("automation_id") or "")
+        if target_name and nm == target_name:
+            hit = el
+            break
+        if automation_id and aid == automation_id:
+            hit = el
+            break
+    if hit is None:
+        return False, None
+    val = hit.get("value")
+    return (True, "" if val is None else str(val))
+
 
 def _find_edit_readback(hwnd: int, target_name: str | None, automation_id: str | None,
                         text_name_hint: str | None = None) -> tuple[bool, str | None]:
@@ -673,11 +711,14 @@ def _uia_set_text(args: dict[str, Any], ctx) -> dict[str, Any]:
             return _fail("E_NOT_FOUND", "未找到唯一可用的非密码可写控件，未写入任何文字。", "ax", committed=False, fallback=True)
         if st != "done":
             return _fail("E_UIA_SET_VALUE_FAILED", f"AXValue 写入失败（{res.get('exc')}）。", "ax", committed=False, fallback=False)
+        # output_schema 的 method 只允许 uia_value / keyboard
+        raw_method = str(res.get("method") or "")
+        method = "keyboard" if raw_method.startswith("key") or raw_method == "keyboard" else "uia_value"
         data = {
             "hwnd": hwnd,
             "target_name": str(res.get("target_name") or "")[:120],
             "text_len": len(text),
-            "method": res.get("method", "ax_value"),
+            "method": method,
             "value_matched": bool(res.get("value_matched")),
         }
         return {"ok": True, "data": data, "verified": bool(res.get("value_matched")),
@@ -802,6 +843,15 @@ def _uia_set_text(args: dict[str, Any], ctx) -> dict[str, Any]:
 def _verify_uia_set_text(args, env, vctx):
     d = env.get("data") or {}
     hwnd = int(d.get("hwnd") or args.get("hwnd") or 0)
+    if sys.platform == "darwin":
+        import macos_ax
+        if not hwnd or not macos_ax.window_info_macos(hwnd):
+            return _vr(False, "目标窗口已不存在，无法回读核对", [])
+        ok_read, val = _mac_readback(hwnd, str(args.get("target_name") or "") or None, args.get("automation_id"))
+        expected = str(args.get("text") or "")
+        matched = bool(ok_read and val is not None and val == expected)
+        return _vr(matched, "已从 macOS AX 控件独立重读文本并做精确比较（不回显原文）",
+                   [{"read_ok": ok_read, "text_len": len(val) if val is not None else None, "match": matched}])
     if not hwnd or not _u32.IsWindow(hwnd):
         return _vr(False, "目标窗口已不存在，无法回读核对", [])
     ok_read, val = _find_edit_readback(hwnd, str(args.get("target_name") or "") or None, args.get("automation_id"))

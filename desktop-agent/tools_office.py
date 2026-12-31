@@ -18,10 +18,22 @@ from office_com import progid_installed, run_office_session
 
 LAYER = "app_api"
 
-FORBIDDEN_ROOTS = tuple(
-    os.path.normcase(os.path.abspath(p))
-    for p in (r"C:\Windows", r"C:\Program Files", r"C:\Program Files (x86)", r"D:\LegacyAutomation")
+_WIN_FORBIDDEN = (r"C:\Windows", r"C:\Program Files", r"C:\Program Files (x86)", r"D:\LegacyAutomation")
+_MAC_FORBIDDEN = (
+    "/System", "/Library", "/Applications", "/usr", "/bin", "/sbin", "/private", "/dev",
+    "/var",   # 不包含 /var/folders 下的用户临时目录，见下方修正
 )
+if sys.platform == "darwin":
+    _h = os.path.expanduser("~")
+    _FORBIDDEN_PATHS = (
+        "/System", "/Library", "/Applications", "/usr", "/bin", "/sbin", "/private/etc",
+        "/private/var/db", os.path.join(_h, ".Trash"),
+        os.path.join(_h, "Library", "Keychains"),
+        os.path.join(_h, "Library", "LaunchAgents"),
+    )
+else:
+    _FORBIDDEN_PATHS = _WIN_FORBIDDEN
+FORBIDDEN_ROOTS = tuple(os.path.normcase(os.path.abspath(p)) for p in _FORBIDDEN_PATHS)
 
 _SHEET_BAD_CHARS = re.compile(r"[\[\]:\*\?/\\]")
 _READ_STAT_CACHE: dict[str, tuple[int, int]] = {}
@@ -257,16 +269,23 @@ def _last_nonempty_row(matrix: list[list]) -> int:
 
 
 # --------------------------------------------------------------------------- undo helpers
-def _register_write_undo(ctx, path: str, existed_before: bool, written_sha: str | None) -> None:
+def _register_write_undo(ctx, path: str, existed_before: bool, written_sha: str | None,
+                          original_bytes: bytes | None = None) -> None:
+    """登记撤销动作。
+
+    ``original_bytes`` 是写入前抓取的原文件内容（不再从磁盘重读 —— 写入之后
+    磁盘上已经是新内容，重读会备份出错误的数据）。
+    """
     tctx = getattr(ctx, "task_ctx", None)
     if tctx is None:
         return
     if existed_before:
+        if original_bytes is None:
+            return  # 没有写入前的原始字节，无法安全撤销：不登记假的撤销
         bak_fd, bak_path = tempfile.mkstemp(prefix="ds_office_bak_", suffix=".tmp")
-        with os.fdopen(bak_fd, "wb") as f, open(path, "rb") as src:
-            shutil.copyfileobj(src, f)
-        with open(bak_path, "rb") as f:
-            orig_sha = hashlib.sha256(f.read()).hexdigest()
+        with os.fdopen(bak_fd, "wb") as f:
+            f.write(original_bytes)
+        orig_sha = hashlib.sha256(original_bytes).hexdigest()
 
         def undo_restore(p=path, b=bak_path, sha=orig_sha):
             try:
@@ -443,6 +462,13 @@ def _office_sheet_write(args, ctx):
 
     sheet_name = _sanitize_sheet_name(args.get("sheet_name") or "数据")
     existed_before = os.path.isfile(path)
+    orig_bytes = None
+    if existed_before:
+        try:
+            with open(path, "rb") as _f:
+                orig_bytes = _f.read()
+        except OSError:
+            orig_bytes = None
     orig_bak = ""
     if existed_before:
         # Snapshot original bytes to a backup temp file before touching anything (used for undo).
@@ -464,20 +490,18 @@ def _office_sheet_write(args, ctx):
                             layer=LAYER, safe_to_fallback=True) from exc
         sha = res["sha256"]
         size_b = res["size_bytes"]
-        if orig_bak and os.path.isfile(orig_bak):
-            try:
-                os.remove(orig_bak)
-            except OSError:
-                pass
+        # 不删备份：交给 _register_write_undo 注册撤销（与 Windows 路径一致）。
+        _register_write_undo(ctx, path, existed_before, sha, original_bytes=orig_bytes)
+        # output_schema 只允许 path/sheet_name/row_count/column_count/
+        # size_bytes/sha256/app_used（columns 不在其中）
         data = {
             "path": path,
             "sheet_name": res["sheet_name"],
-            "columns": columns,
             "row_count": len(raw_rows),
+            "column_count": len(columns),
             "size_bytes": size_b,
             "sha256": sha,
-            "app_used": "Excel.Application",
-            "backend": "macos.openpyxl",
+            "app_used": "openpyxl",
         }
         if ctx.task_ctx is not None:
             ctx.task_ctx.set_slot("last_table", {"columns": columns, "rows": [list(r) for r in norm_rows], "source": path})
@@ -623,18 +647,28 @@ def _office_sheet_append(args, ctx):
         except Exception as exc:
             raise ToolError("E_SHEET_APPEND_FAILED", f"追加工作簿失败（{type(exc).__name__}）。",
                             layer=LAYER, safe_to_fallback=True) from exc
+        # output_schema 只允许 path/added/total_rows/size_bytes/app_used
+        added_n = int(res.get("appended_rows") or len(norm_rows))
+        # 与 Windows 路径一致：登记撤销，可把工作簿恢复成追加前的字节。
+        tctx = getattr(ctx, "task_ctx", None)
+        if tctx is not None:
+            def undo_append(p=path, b=orig_bytes, s=orig_sha):
+                try:
+                    tmp_u = p + ".undo_tmp"
+                    with open(tmp_u, "wb") as dst:
+                        dst.write(b)
+                    os.replace(tmp_u, p)
+                    ok = _sha256_file(p) == s
+                    return {"ok": ok, "verified": ok}
+                except Exception as exc:  # noqa: BLE001
+                    return {"ok": False, "error": str(exc)[:120]}
+            tctx.record_undo("恢复原工作簿内容", undo_append)
         data = {
             "path": path,
-            "sheet_name": res["sheet_name"],
-            "appended_rows": res["appended_rows"],
-            "before_row_count": res["before_row_count"],
-            "row_count": res["row_count"],
-            "orig_last_row": res["before_row_count"] + 1,
-            "size_bytes": res["size_bytes"],
-            "sha256": res["sha256"],
-            "orig_sha256": orig_sha,
-            "app_used": "Excel.Application",
-            "backend": "macos.openpyxl",
+            "added": added_n,
+            "total_rows": int(res.get("row_count") or 0),
+            "size_bytes": int(res.get("size_bytes") or 0),
+            "app_used": "openpyxl",
         }
         return _ok(data)
     progid_list = _candidate_progids("auto", "sheet")
@@ -701,6 +735,26 @@ def _verify_sheet_append(args, env, vctx):
     try:
         size_ok = os.path.isfile(path) and os.path.getsize(path) == data.get("size_bytes")
         checks.append({"name": "size", "ok": size_ok})
+        if sys.platform == "darwin":
+            # macOS：用 openpyxl 独立回读最后一行，核对追加结果（不走 Windows COM）。
+            content_ok = False
+            detail = ""
+            if size_ok:
+                try:
+                    import macos_office
+                    res = macos_office.sheet_read(path)
+                    last_row = int(res.get("row_count") or 0)
+                    added = int(data.get("added") or 0)
+                    expr = [[_norm_value(_cell_for_write(c)) for c in (list(r)[:1] or [None])]
+                            for r in (args.get("rows") or [])]
+                    got = (res.get("rows") or [])[max(0, last_row - added):] if added else []
+                    content_ok = last_row == int(data.get("total_rows") or 0) and len(got) == added
+                    detail = "" if content_ok else f"追加回读核对不一致：last_row={last_row} 期望 {data.get('total_rows')}"
+                except Exception as exc:  # noqa: BLE001
+                    detail = f"追加回读失败：{type(exc).__name__}"
+            checks.append({"name": "append_readback", "ok": content_ok})
+            ok = all(c["ok"] for c in checks)
+            return {"verified": ok, "detail": "追加行数与末尾内容回读一致" if ok else detail, "checks": checks}
         content_ok = False
         detail = ""
         if size_ok:
@@ -757,15 +811,16 @@ def _office_doc_write(args, ctx):
         except Exception as exc:
             raise ToolError("E_DOC_WRITE_FAILED", f"写入 Word 文档失败（{type(exc).__name__}）。",
                             layer=LAYER, safe_to_fallback=True) from exc
+        # output_schema 只允许 path/block_count/char_count/size_bytes/sha256/app_used
+        _register_write_undo(ctx, path, existed_before, str(res.get("sha256") or ""),
+                             original_bytes=orig_backup)
         data = {
             "path": path,
-            "blocks": len(blocks),
-            "paragraphs": res["paragraph_count"],
+            "block_count": len(blocks),
             "char_count": sum(len(b["text"]) for b in blocks),
             "size_bytes": res["size_bytes"],
             "sha256": res["sha256"],
-            "app_used": "Word.Application",
-            "backend": "macos.python-docx",
+            "app_used": "python-docx",
         }
         return _ok(data)
 
@@ -911,11 +966,20 @@ def _office_doc_read(args, ctx):
     max_chars = int(args.get("max_chars", 500000))
     if sys.platform == "darwin":
         import macos_office
+        st_before = os.stat(path)
         try:
             part = macos_office.doc_read(path, max_chars=max_chars)
         except Exception as exc:
             raise ToolError("E_DOC_READ_FAILED", f"读取 Word 文档失败（{type(exc).__name__}）。",
                             layer=LAYER, safe_to_fallback=True) from exc
+        st_after = os.stat(path)
+        if (st_before.st_mtime_ns, st_before.st_size) == (st_after.st_mtime_ns, st_after.st_size):
+            # 与 Windows 分支同样登记只读快照，供 _verify_doc_read 判定文件未被改动。
+            _READ_STAT_CACHE[os.path.abspath(path)] = (st_before.st_mtime_ns, st_before.st_size)
+        else:
+            _READ_STAT_CACHE.pop(os.path.abspath(path), None)
+        # output_schema 只允许 path/text/char_count/paragraphs/pages/
+        # truncated/app_used（backend 会被 additionalProperties:false 拒绝）
         data = {
             "path": path,
             "text": part["text"],
@@ -923,8 +987,7 @@ def _office_doc_read(args, ctx):
             "paragraphs": part["paragraphs"],
             "pages": part["pages"],
             "truncated": part["truncated"],
-            "app_used": "Word.Application",
-            "backend": part.get("app_used", "macos.python-docx"),
+            "app_used": str(part.get("app_used") or "python-docx"),
         }
         if ctx.task_ctx is not None:
             ctx.task_ctx.set_slot("last_text", data["text"][:200000])

@@ -68,6 +68,24 @@ def _norm_cell(v: Any) -> Any:
     return str(v)
 
 
+def _text_safe(v: Any) -> Any:
+    """让 '=' 开头的字符串保持为文本。
+
+    openpyxl 会把以 '=' 开头的字符串当作公式写入（cell.data_type='f'），
+    回读时变成公式而不是原文。加一个单引号前缀是 Excel 的文本转义约定。
+    """
+    if isinstance(v, str) and v.startswith("="):
+        return "'" + v
+    return v
+
+
+def _text_unsafe(v: Any) -> Any:
+    """回读时撤销 _text_safe 的文本转义，返回用户写入的原始字符串。"""
+    if isinstance(v, str) and len(v) > 1 and v.startswith("'="):
+        return v[1:]
+    return v
+
+
 def sheet_read(path: str, sheet_name: str | None = None, max_rows: int = 5000) -> dict[str, Any]:
     import openpyxl
 
@@ -84,10 +102,13 @@ def sheet_read(path: str, sheet_name: str | None = None, max_rows: int = 5000) -
             ws = wb[chosen]
 
         matrix: list[list[Any]] = []
+        truncated = False
         for idx, row in enumerate(ws.iter_rows(values_only=True)):
             if idx >= max_rows + 1:
+                # 还有更多行 —— 记下截断标志，别静默丢掉数据。
+                truncated = True
                 break
-            matrix.append([_norm_cell(c) for c in row])
+            matrix.append([_text_unsafe(_norm_cell(c)) for c in row])
         # Trim trailing completely empty rows
         while matrix and all(c is None or c == "" for c in matrix[-1]):
             matrix.pop()
@@ -98,12 +119,12 @@ def sheet_read(path: str, sheet_name: str | None = None, max_rows: int = 5000) -
                 "columns": [],
                 "rows": [],
                 "row_count": 0,
-                "truncated": False,
+                "truncated": truncated,
             }
         columns = [str(c) if c is not None else "" for c in matrix[0]]
         data_rows = matrix[1:]
-        truncated = len(data_rows) > max_rows
-        if truncated:
+        if len(data_rows) > max_rows:
+            truncated = True
             data_rows = data_rows[:max_rows]
         return {
             "sheet_name": chosen,
@@ -123,11 +144,11 @@ def sheet_write(path: str, columns: list[Any], rows: list[list[Any]], sheet_name
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = sheet_name[:31] or "数据"
-    ws.append([_norm_cell(c) for c in columns])
+    ws.append([_text_safe(_norm_cell(c)) for c in columns])
     col_n = len(columns)
     for r in rows:
         padded = list(r)[:col_n] + [None] * max(0, col_n - len(r))
-        ws.append([_norm_cell(c) for c in padded])
+        ws.append([_text_safe(_norm_cell(c)) for c in padded])
 
     parent = os.path.dirname(os.path.abspath(path)) or "."
     os.makedirs(parent, exist_ok=True)
@@ -160,6 +181,11 @@ def sheet_write(path: str, columns: list[Any], rows: list[list[Any]], sheet_name
 def sheet_append(path: str, rows: list[list[Any]], sheet_name: str | None = None) -> dict[str, Any]:
     import openpyxl
 
+    # openpyxl 默认 load_workbook 丢弃 VBA，且 save 不能保留 .xlsm 宏；
+    # 这时必须显式拒绝，不能静默剥离宏。
+    if str(path).lower().endswith(".xlsm"):
+        raise ValueError("macOS 后端不支持保留 VBA 宏的 .xlsm 追加写入")
+
     wb = openpyxl.load_workbook(path)
     try:
         if sheet_name:
@@ -167,10 +193,12 @@ def sheet_append(path: str, rows: list[list[Any]], sheet_name: str | None = None
                 raise KeyError(f"Sheet not found: {sheet_name}")
             ws = wb[sheet_name]
         else:
-            ws = wb.active
+            # 与 Windows 分支一致：追加到"第一个工作表"（Worksheets.Item(1)），
+            # 而不是 wb.active —— 后者可能是任意被激活的 sheet。
+            ws = wb[wb.sheetnames[0]]
         before_rows = max(0, ws.max_row - 1)
         for r in rows:
-            ws.append([_norm_cell(c) for c in r])
+            ws.append([_text_safe(_norm_cell(c)) for c in r])
         parent = os.path.dirname(os.path.abspath(path)) or "."
         fd, tmp_path = tempfile.mkstemp(prefix=".ds_xlsx_", suffix=".xlsx", dir=parent)
         os.close(fd)
@@ -205,18 +233,21 @@ def doc_write(path: str, blocks: list[dict[str, Any]]) -> dict[str, Any]:
     doc = docx.Document()
     para_count = 0
     for b in blocks:
-        btype = str(b.get("type") or "paragraph").lower()
+        # office_doc_write 的 schema 只给 text / style（title|heading|normal），
+        # 旧的 type/level 字段兼容保留但不再是主路径。
+        style = str(b.get("style") or "").lower()
+        btype = str(b.get("type") or "").lower()
         txt = str(b.get("text") or "")
-        if btype == "heading":
+        if style == "title":
+            doc.add_heading(txt, level=0)
+        elif style == "heading" or btype == "heading":
             level = max(1, min(9, int(b.get("level") or 1)))
             doc.add_heading(txt, level=level)
-            para_count += 1
         elif btype in ("bullet", "list", "list_item"):
             doc.add_paragraph(txt, style="List Bullet")
-            para_count += 1
         else:
             doc.add_paragraph(txt)
-            para_count += 1
+        para_count += 1
 
     parent = os.path.dirname(os.path.abspath(path)) or "."
     os.makedirs(parent, exist_ok=True)

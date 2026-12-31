@@ -309,6 +309,54 @@
 
 第一行只做转写（输出 `transcript`，不执行动作）；第二行必须在交互式终端运行，显示转写文本后输入 `y` 确认才会提交。`--wav` 不加 `--dry-run` 时遇到管道等非交互环境会直接拒绝（`E_CONFIRM_REQUIRED`）并返回退出码 1。外部 WAV 同样受 16-bit PCM、1–2 声道、8–192 kHz、不超过 60 秒且不超过 40 MiB 的限制。
 
+## macOS 支持（实验性）
+
+本仓库另含一条 macOS 适配分支（`feat/macos-support`），在 **Apple Silicon（arm64）** 上
+通过原生 API 提供桌面自动化与离线语音，Windows 代码路径保持原样。
+
+### 构建与启动
+
+```bash
+# 依赖（已锁定哈希）
+uv pip install --python .venv/bin/python --require-hashes -r requirements-macos.txt
+# 打包 .app（含本地 SenseVoice/Silero 模型与许可证文本）
+SKIP_INSTALL=1 ./build_macos.sh
+open dist/DictaScript.app
+```
+
+产物是 **arm64 单架构**（未构建 universal2，Intel Mac 需自行在 x86_64 上构建）。
+
+### 系统权限
+
+- **辅助功能**（`系统设置 → 隐私与安全性 → 辅助功能`）：AXUIElement 树遍历、控件
+  invoke / set-text、窗口操作需要。可在设置面板点「打开辅助功能设置」跳转。
+- **麦克风**：`.app` 的 Info.plist 已声明 `NSMicrophoneUsageDescription`，首次录音会弹授权。
+- 未授权时相关工具返回 `E_ACCESSIBILITY_PERMISSION` / `E_SELF_WINDOW` 等结构化错误，不会崩溃。
+
+### 能力对照
+
+| 能力 | macOS |
+|---|---|
+| 窗口枚举 / 激活 | CGWindowList + AppKit，已实现 |
+| 桌面元素树 / invoke / set-text | AXUIElement，已实现（含密码框保护） |
+| 鼠标键盘输入 | CGEvent，已实现 |
+| 剪贴板 | pbcopy / pbpaste，已实现 |
+| Excel / Word（读写、追加） | openpyxl / python-docx，已实现（不支持保留 VBA 宏的 .xlsm 追加） |
+| 系统通知 / 打开文件 | osascript / `open --`，已实现 |
+| 急停（Ctrl+Alt+Q、双 Esc） | CGEventSource 轮询，已实现 |
+| 全局语音热键 Ctrl+Alt+D | **未实现**（Windows RegisterHotKey 专属），用界面按钮 |
+| 全局鼠标/键盘录制回放 | Windows 专属实现，macOS 走 AX/CGEvent 路径 |
+
+### 已知限制
+
+- 模型下载默认 fail-closed：SHA-256 不符即报错，不接受被替换/损坏的文件。
+- Keychain 主密钥：仅在条目确实不存在（`item not found`）时创建；读取失败或内容无效时
+  直接报错，**不会覆盖**既有密钥。主密钥通过 stdin 传入 `security`，不出现在 argv。
+- Office 写入路径限制在受保护根目录之外（`/System`、`/Library`、`/Applications`、`~/.Trash`、
+  `~/Library/Keychains`、`~/Library/LaunchAgents` 等）。
+- `app_open` 仅允许 http/https 网址、白名单应用与普通文件，拒绝 `.command` / `.sh` /
+  `.app` 任意包等可执行目标。
+
 ## 开发与验证（非日常使用）
 
 原生版用 `src-tauri` 作为宿主，嵌入本地页面，通过 `tauri-plugin-py-runtime` v0.3.0 的 Rust Supervisor 调用本机 Python 引擎。单实例、快捷键、最小化与关闭、请求分流和急停优先通道在 Rust；语音、规划、操作、导出和回放在引擎。SDK 构建插件给 Nuitka 启用 `harden=true`，编译核心业务代码、加固常量块及项目模块名。这是混淆，不是密钥保护，也不保证加速。DPAPI 仍独立保护个人密钥。

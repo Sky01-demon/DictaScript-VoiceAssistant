@@ -81,10 +81,28 @@ def _load_or_create_master_key() -> bytes:
                     return key
             except ValueError:
                 pass
+            # 条目存在但内容不是合法的 32 字节密钥：绝不覆盖（会永久损坏已保存的
+            # API Key）。fail-closed 返回错误，让用户自行处理 Keychain 条目。
+            raise OSError(
+                "macOS Keychain 中的主密钥条目存在但内容无效（不是 32 字节十六进制）。"
+                "为避免覆盖既有密钥导致已保存的 API Key 永久不可解密，已停止。"
+                "请检查「钥匙串访问」中的 DictaScript.MasterKey.v1 条目。"
+            )
+        if find.returncode != 44:
+            # 除「item not found」(44) 之外的失败（锁定、用户拒绝、钥匙串不可用）
+            # 也可能掩盖一个已存在的密钥 —— 绝不能因此新建并覆盖。
+            raise OSError(
+                f"macOS Keychain 读取失败 ({find.returncode}): "
+                f"{(find.stderr or '').strip()[:160]}"
+            )
         key = os.urandom(32)
+        # 主密钥不进 argv（ps 可见）：-w 不带值时 security 从 stdin 读，
+        # 要求输入两次（password + retype）。
+        _hex = key.hex()
         add = subprocess.run(
-            ["/usr/bin/security", "add-generic-password", "-U",
-             "-s", KEYCHAIN_SERVICE, "-a", account, "-w", key.hex()],
+            ["/usr/bin/security", "add-generic-password",
+             "-s", KEYCHAIN_SERVICE, "-a", account, "-w"],
+            input=f"{_hex}\n{_hex}\n",
             capture_output=True, text=True, timeout=10, check=False,
         )
         if add.returncode != 0:
@@ -339,6 +357,18 @@ def list_windows() -> list[dict[str, Any]]:
     return windows
 
 
+def activate_pid(pid: int) -> bool:
+    """Bring the application with ``pid`` to the front (AppKit)."""
+    try:
+        from AppKit import NSRunningApplication, NSApplicationActivateIgnoringOtherApps  # type: ignore
+        app = NSRunningApplication.runningApplicationWithProcessIdentifier_(int(pid))
+        if app is None:
+            return False
+        return bool(app.activateWithOptions_(NSApplicationActivateIgnoringOtherApps))
+    except Exception:
+        return False
+
+
 def active_window() -> dict[str, Any]:
     script = (
         'tell application "System Events"\n'
@@ -383,7 +413,7 @@ def list_processes() -> list[dict[str, Any]]:
 
 def open_target(target: str) -> bool:
     res = subprocess.run(
-        ["/usr/bin/open", str(target)],
+        ["/usr/bin/open", "--", str(target)],
         capture_output=True, text=True, timeout=10, check=False,
     )
     return res.returncode == 0
@@ -391,7 +421,7 @@ def open_target(target: str) -> bool:
 
 def open_app(app_name: str) -> bool:
     res = subprocess.run(
-        ["/usr/bin/open", "-a", str(app_name)],
+        ["/usr/bin/open", "-a", str(app_name), "--"],
         capture_output=True, text=True, timeout=10, check=False,
     )
     return res.returncode == 0

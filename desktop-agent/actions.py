@@ -741,7 +741,39 @@ def _vk_for(tok: str) -> int | None:
     return None
 
 
+# macOS 虚拟键码（Carbon/HIToolbox kVK_* 常量）
+_MAC_VK = {
+    "cmd": 55, "win": 55, "ctrl": 59, "alt": 58, "shift": 56,
+    "a": 0, "q": 12, "d": 2, "s": 1, "w": 13, "e": 14, "r": 15, "t": 17,
+    "space": 49, "enter": 36, "esc": 53, "tab": 48, "backspace": 51,
+}
+_MAC_MOD_FLAGS = {
+    "cmd": 1 << 20, "win": 1 << 20, "ctrl": 1 << 18, "alt": 1 << 19, "shift": 1 << 17,
+}
+
+
+def _mac_key_down(key: str) -> bool:
+    """macOS：用 CGEventSourceKeyState / FlagsState 查询按键是否按下。"""
+    try:
+        import Quartz  # type: ignore
+        st = Quartz.kCGEventSourceStateCombinedSessionState
+        flags = int(Quartz.CGEventSourceFlagsState(st) or 0)
+        if key in _MAC_MOD_FLAGS:
+            return bool(flags & _MAC_MOD_FLAGS[key])
+        vk = _MAC_VK.get(key)
+        if vk is None:
+            return False
+        return bool(Quartz.CGEventSourceKeyState(st, vk))
+    except Exception:
+        return False
+
+
 def _hotkey_down(combo: str) -> bool:
+    if sys.platform == "darwin":
+        parts = [p for p in _norm_keys(combo).split("+") if p]
+        if not parts:
+            return False
+        return all(_mac_key_down(p) for p in parts)
     try:
         user32 = ctypes.windll.user32
         parts = [p for p in _norm_keys(combo).split("+") if p]
@@ -817,7 +849,10 @@ class StopController:
             return True
         if self.double_esc:
             try:
-                down = bool(ctypes.windll.user32.GetAsyncKeyState(0x1B) & 0x8000)
+                if sys.platform == "darwin":
+                    down = bool(_mac_key_down("esc"))
+                else:
+                    down = bool(ctypes.windll.user32.GetAsyncKeyState(0x1B) & 0x8000)
             except Exception:
                 down = False
             if down and not self._esc_prev:

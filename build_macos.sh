@@ -59,7 +59,7 @@ rm -rf "$ROOT/build/DictaScript" "$ROOT/dist/DictaScript" "$ROOT/dist/DictaScrip
   --paths "$ROOT/src-python" \
   --add-data "$ROOT/desktop-agent/web:web" \
   --add-data "$ROOT/desktop-agent/assets:assets" \
-  "${MODEL_DATA_ARGS[@]}" \
+  ${MODEL_DATA_ARGS[@]+"${MODEL_DATA_ARGS[@]}"} \
   --hidden-import macos_platform \
   --hidden-import macos_ax \
   --hidden-import macos_office \
@@ -96,6 +96,17 @@ PLIST="$ROOT/dist/DictaScript.app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :NSAppleEventsUsageDescription string DictaScript 需要控制其他应用以执行自动化操作。" "$PLIST"
 /usr/libexec/PlistBuddy -c "Delete :NSAudioCaptureUsageDescription" "$PLIST" >/dev/null 2>&1 || true
 /usr/libexec/PlistBuddy -c "Add :NSAudioCaptureUsageDescription string DictaScript 需要采集系统音频以进行语音识别。" "$PLIST"
+
+echo "==> Bundling license texts into the .app"
+LIC_DIR="$ROOT/dist/DictaScript.app/Contents/Resources/licenses"
+mkdir -p "$LIC_DIR"
+for f in LICENSE NOTICE THIRD-PARTY-NOTICES.md; do
+  [ -f "$ROOT/$f" ] && cp "$ROOT/$f" "$LIC_DIR/"
+done
+for f in "$ROOT"/third-party-models/*.txt; do
+  [ -f "$f" ] && cp "$f" "$LIC_DIR/"
+done
+[ -f "$ROOT/third-party-models/README.md" ] && cp "$ROOT/third-party-models/README.md" "$LIC_DIR/third-party-models-README.md"
 
 echo "==> Re-signing bundle (ad-hoc)"
 codesign --force --deep --sign - "$ROOT/dist/DictaScript.app"
