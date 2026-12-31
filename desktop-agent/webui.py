@@ -654,10 +654,14 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
         # one next instruction to execute after the task completes cleanly.
         self._voice_followup_mode = False
         self._voice_followup_task: threading.Thread | None = None
+        self._voice_followup_task_id = 0
         self._voice_followup_cancel_at = 0.0
         self._voice_queue: dict[str, Any] | None = None
         self._voice_queue_epoch = 0
         self._voice_queue_drain_pending = False
+        self._main_task_seq = 0
+        self._active_task_id = 0
+        self._last_task_outcome: dict[str, Any] | None = None
         self._history: list[dict[str, Any]] = []
         self._history_seq = 0
         self._history_source = threading.local()
@@ -2403,6 +2407,9 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
             self._last_reusable = None
             self._reader.expanded=False
             self.agent.stop.reset()
+            self._main_task_seq += 1
+            self._active_task_id = self._main_task_seq
+            self._last_task_outcome = None
             self.state.update({"busy": True, "phase": "thinking", "status": "正在理解指令…",
                                "status_kind": "thinking", "plan": None, "result": None, "notice": None})
             if self.state.get("mode") == "task":
@@ -2445,6 +2452,7 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
         with self.lock:
             _epoch = self._continuous_epoch
             _mode = str(self.state.get("mode") or "single")
+            _task_id = int(self._active_task_id or 0)
         try:
             if self._closing or (getattr(self.agent._submission, 'armed', False) is True and self.agent.stop.event.is_set()):
                 res = dict(ok=False, route='stop', cancelled=True, actions=[], executed=0,
@@ -2594,6 +2602,14 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                     self.state["status"] = (str(self.state.get("status") or "任务未完成")
                                             + " · 排队语音未执行")[:300]
             self._return_to_mini(_epoch)
+            self._last_task_outcome = {
+                "id": _task_id,
+                "ok": self.state.get("phase") == "done",
+                "phase": str(self.state.get("phase") or ""),
+                "status": str(self.state.get("status") or ""),
+                "status_kind": str(self.state.get("status_kind") or ""),
+                "result": self.state.get("result"),
+            }
             # Finish this entry before releasing the lock: an immediately
             # following submit may replace self.state['result'] with its own.
             if history_id:
@@ -2926,8 +2942,88 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
 
     def _clear_voice_followup_locked(self) -> None:
         self._voice_followup_mode = False
+        self._voice_followup_task_id = 0
         self.state["voice_followup_recording"] = False
         self.state["voice_followup_busy"] = False
+
+    def _voice_followup_owner_locked(self) -> tuple[str, dict[str, Any] | None]:
+        """Classify which main task owns the active follow-up recording.
+
+        ``current`` means the main worker that accepted the follow-up is still
+        running; ``late`` means that worker finished and its outcome (and UI
+        state) is still the current one; ``ambiguous`` means the task can no
+        longer be identified safely and the transcript must not be executed.
+        """
+        ftid = int(self._voice_followup_task_id or 0)
+        if self.state.get("busy"):
+            task = self._voice_followup_task
+            active = int(self._active_task_id or 0)
+            if task is not None and task.is_alive():
+                if ftid == 0:
+                    # Internal callers/tests may set follow-up mode directly;
+                    # bind it to the live main worker when no task id was recorded.
+                    self._voice_followup_task_id = ftid = active
+                if ftid == active:
+                    return "current", None
+            elif active == 0 and ftid == 0:
+                # Same compatibility for direct state fixtures without a worker.
+                return "current", None
+            return "ambiguous", None
+        outcome = self._last_task_outcome
+        if (outcome is not None and int(outcome.get("id") or 0) == ftid
+                and self.state.get("phase") == outcome.get("phase")
+                and self.state.get("status") == outcome.get("status")
+                and self.state.get("status_kind") == outcome.get("status_kind")
+                and self.state.get("result") is outcome.get("result")):
+            return "late", outcome
+        return "ambiguous", None
+
+    def _append_voice_followup_note_locked(self, note: str) -> None:
+        """Append a follow-up outcome without replacing the task's error/result."""
+        base = str(self.state.get("status") or "").strip()
+        if note in base:
+            return
+        self.state["status"] = ((base + " · ") if base else "") + note
+
+    def _finish_late_followup_locked(self, text: str, generation: int, *, review: bool,
+                                     owner: str, outcome: dict[str, Any] | None) -> str:
+        """Handle a follow-up recording that outlived the task it was bound to.
+
+        Called under ``self.lock`` while ``_voice_followup_mode`` is still set.
+        Returns ``queue`` when a late sentence from a successful task was queued
+        for one execution, ``relisten`` when continuous listening may resume, or
+        ``handled`` when the assistant is closing.
+        """
+        ftid = int(self._voice_followup_task_id or 0)
+        self._clear_voice_followup_locked()
+        if self._closing:
+            return "handled"
+        if review:
+            self._append_voice_followup_note_locked("下一句未加入排队，未执行；请重新说一次")
+            return "relisten"
+        if owner == "late" and outcome is not None and bool(outcome.get("ok")):
+            if (self.state.get("busy") or self._voice_queue is not None
+                    or self._voice_queue_drain_pending
+                    or self.state.get("voice_recording") or self.state.get("voice_busy")
+                    or self.state.get("voice_test_active") or self.state.get("voice_test_busy")
+                    or self.state.get("voice_review") or self.state.get("phase") != "done"):
+                self._append_voice_followup_note_locked(
+                    "下一句未执行（当前状态已变化），请重新说一次")
+                return "relisten"
+            self._voice_queue = {"text": text, "ts": time.time(),
+                                 "generation": generation, "task_id": ftid}
+            self._voice_queue_epoch += 1
+            short = self._history_sanitize(text, 60)
+            self.state["status"] = ("下一句已排队：" + short
+                                    + "（上一任务已完成，随即执行）")[:300]
+            self.state["status_kind"] = "thinking"
+            return "queue"
+        if owner == "late":
+            self._append_voice_followup_note_locked("下一句未执行")
+        else:
+            self._append_voice_followup_note_locked(
+                "追加语音未执行（无法确认所属任务，请重新说一次）")
+        return "relisten"
 
     def _clear_voice_queue_locked(self) -> bool:
         if self._voice_queue is None:
@@ -2981,6 +3077,7 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
         turns reuse their existing steering inbox; ordinary tasks receive at
         most one in-memory next sentence. This helper never calls submit().
         """
+        followup_task_id = int(self._voice_followup_task_id or 0)
         followup = bool(self._voice_followup_mode and self.state.get("busy"))
         self._clear_voice_followup_locked()
         if not followup or generation != self._voice_generation or self._closing:
@@ -3071,7 +3168,8 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
             self.state["status_kind"] = "info"
             audit("blocked")
             return
-        self._voice_queue = {"text": text, "ts": time.time(), "generation": generation}
+        self._voice_queue = {"text": text, "ts": time.time(), "generation": generation,
+                             "task_id": followup_task_id}
         self._voice_queue_epoch += 1
         short = self._history_sanitize(text, 60)
         self.state["status"] = ("下一句已排队：" + short
@@ -4081,6 +4179,7 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
             self._voice_path = wav_path
             self._voice_started = time.time()
             self._voice_followup_mode = followup
+            self._voice_followup_task_id = int(self._active_task_id or 0) if followup else 0
             if followup:
                 self.state.update({
                     "voice_recording": True, "voice_busy": False,
@@ -4157,8 +4256,9 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
             if followup:
                 self.state["voice_followup_recording"] = False
                 self.state["voice_followup_busy"] = True
-                self.state["status"] = "正在结束下一句录音…"
-                self.state["status_kind"] = "thinking"
+                if self.state.get("busy"):
+                    self.state["status"] = "正在结束下一句录音…"
+                    self.state["status_kind"] = "thinking"
             else:
                 self.state["phase"] = "thinking"
                 self.state["status"] = "正在结束录音…"
@@ -4176,17 +4276,26 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                 self._recorder = None
                 self.state["voice_recording"] = False
                 self.state["voice_busy"] = False
-                followup_busy = bool(followup and self.state.get("busy"))
+                owner, _outcome = (self._voice_followup_owner_locked()
+                                   if followup else ("", None))
+                followup_busy = bool(followup and owner == "current" and self.state.get("busy"))
+                followup_late = bool(followup and not followup_busy)
                 self._clear_voice_followup_locked()
                 _cont = bool(self.state.get("continuous"))
                 _epoch = self._continuous_epoch
-                _handled_followup = followup_busy
+                _handled_followup = bool(followup_busy or followup_late)
                 if followup_busy:
                     # The running task keeps its phase, result and progress.
                     self.state["status"] = (
                         "没听到声音，未加入排队；当前任务继续" if quiet_cancel else
                         "录下一句时遇到问题，未加入排队（当前任务继续）：" + msg[:140])
                     self.state["status_kind"] = "info"
+                elif followup_late:
+                    self._append_voice_followup_note_locked(
+                        "没听到声音，下一句未执行；请重新说一次" if quiet_cancel else
+                        "录下一句时遇到问题，下一句未执行；请重新说一次：" + msg[:120])
+                    if _cont:
+                        self._continuous_idle_since = time.time()
                 elif quiet_cancel:
                     self.state["phase"] = "idle"
                     self.state["status"] = "没听到声音，已自动取消本次录音（没有发送指令）"
@@ -4205,6 +4314,8 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                     self.state["status"] = msg
                     self.state["status_kind"] = "error"
             if _handled_followup:
+                if followup_late and _cont:
+                    self._schedule_continuous_relisten(_epoch)
                 return ({"ok": True, "cancelled": True, "info": msg, "state": self.get_state()}
                         if quiet_cancel else
                         {"ok": False, "error": msg, "recoverable": False, "state": self.get_state()})
@@ -4231,9 +4342,9 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
             if followup:
                 self.state["voice_followup_recording"] = False
                 self.state["voice_followup_busy"] = True
-                self.state["status"] = ("正在识别下一句语音…（当前任务继续）"
-                                        if self.state.get("busy") else "正在识别语音…")
-                self.state["status_kind"] = "thinking"
+                if self.state.get("busy"):
+                    self.state["status"] = "正在识别下一句语音…（当前任务继续）"
+                    self.state["status_kind"] = "thinking"
             else:
                 self.state["phase"] = "thinking"
                 self.state["status"] = "正在识别语音（%s）…" % {
@@ -4267,16 +4378,31 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
             recorder = self._recorder
             followup = bool(self._voice_followup_mode)
             busy_task = bool(self.state.get("busy"))
+            owner, _outcome = (self._voice_followup_owner_locked()
+                               if followup else ("", None))
             self._recorder = None
             self._voice_path = None
             self._voice_stopping = False
             self._clear_voice_followup_locked()
+            followup_late = False
             if followup and busy_task:
                 # A queued follow-up recording is independent of the task that
                 # is already running; cancelling it must not mark that task cancelled.
                 self._voice_followup_cancel_at = time.monotonic()
                 self.state.update(voice_recording=False, voice_busy=False,
-                                  status="已取消下一句语音，当前任务继续", status_kind="info")
+                                  status=("已取消下一句语音，当前任务继续"
+                                          if owner == "current" else
+                                          "已取消追加录音，当前任务继续"),
+                                  status_kind="info")
+            elif followup:
+                followup_late = True
+                self._append_voice_followup_note_locked(
+                    "已取消下一句语音，下一句未执行；请重新说一次"
+                    if owner == "late" else
+                    "已取消追加语音（无法确认所属任务），未执行")
+                self.state.update(voice_recording=False, voice_busy=False)
+                if self.state.get("continuous"):
+                    self._continuous_idle_since = time.time()
             else:
                 self.state.update(voice_recording=False, voice_busy=False, phase="cancelled", status_kind="cancelled",
                                   result=None, status="已取消本次语音 · 不会执行指令")
@@ -4285,6 +4411,8 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                 recorder.cancel()
             except Exception:
                 pass
+        if followup_late and self.state.get("continuous") and not self.state.get("busy"):
+            self._schedule_continuous_relisten(self._continuous_epoch)
         return {"ok": True, "cancelled": True}
 
     # ------------------------------------------------------------------ reusable scripts
@@ -4598,25 +4726,36 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                            text: str, pp: dict, generation: int,
                            truncated_seconds: float | None = None) -> None:
         """Commit this voice turn while holding the same lock as stop/submit."""
-        _followup_busy_hint = False
+        _followup_origin = False
         try:
             with self.lock:
-                _followup_busy_hint = bool(self._voice_followup_mode and self.state.get("busy"))
+                _followup_origin = bool(self._voice_followup_mode)
             # r23: pure filler (嗯/呃/那个) or a content-free fragment is not a
             # command. Don't submit it, don't exit continuous mode; re-listen.
             if voice_guard.is_ignorable_fragment(text) and not quick_intents.reply(text):
+                _followup_handled = False
                 with self.lock:
-                    followup_busy = bool(self._voice_followup_mode and self.state.get("busy"))
+                    followup_origin = bool(self._voice_followup_mode)
+                    owner, _outcome = (self._voice_followup_owner_locked()
+                                       if followup_origin else ("", None))
                     self._clear_voice_followup_locked()
                     self.state["voice_busy"] = False
                     self.state["voice_transcript"] = text
                     _cont = bool(self.state.get("continuous"))
                     _epoch = self._continuous_epoch
-                    if followup_busy:
+                    if followup_origin and owner == "current":
                         # A filler recorded while a task runs never overwrites
                         # that task's phase, result or progress.
                         self.state["status"] = "只听到语气词，未加入排队；当前任务继续"
                         self.state["status_kind"] = "info"
+                        _followup_handled = True
+                    elif followup_origin:
+                        self._append_voice_followup_note_locked(
+                            "只听到语气词，下一句未执行；请重新说一次")
+                        self.state["voice_transcript"] = ""
+                        if _cont:
+                            self._continuous_idle_since = time.time()
+                        _followup_handled = True
                     else:
                         self.state["phase"] = "idle"
                         self.state["status_kind"] = "info"
@@ -4626,7 +4765,9 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                             self.state["status"] = "只听到语气词，已继续聆听…说「退出对话」或切回单次可退出"
                         else:
                             self.state["status"] = "只听到语气词，没有发送指令 · 请再说一次，或直接打字"
-                if followup_busy:
+                if _followup_handled:
+                    if _cont and owner != "current":
+                        self._schedule_continuous_relisten(_epoch)
                     return
                 if _cont:
                     self._schedule_continuous_relisten(_epoch)
@@ -4634,7 +4775,7 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                 return
             display_command = self._display_command(text)
             reading_command = display_command and display_command[0] != 'set_mini'
-            if not review and not reading_command and not _followup_busy_hint:
+            if not review and not reading_command and not _followup_origin:
                 self._bubble("user", text)
             # Recognition succeeded (even if the text is an exit/stop command):
             # the old failed utterance no longer needs to be retained.
@@ -4656,16 +4797,23 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                 self.state["voice_busy"] = False
                 if review or not reading_command:
                     self.state["voice_transcript"] = text
-                if self._voice_followup_mode and self.state.get("busy"):
-                    if review:
-                        self._clear_voice_followup_locked()
-                        self.state["status"] = "下一句录音过长，未加入排队；请缩短后再说（当前任务继续）"
-                        self.state["status_kind"] = "info"
-                        return
-                    self._handle_busy_followup_transcript_locked(text, generation)
-                    return
                 if self._voice_followup_mode:
-                    self._clear_voice_followup_locked()
+                    owner, outcome = self._voice_followup_owner_locked()
+                    if owner == "current":
+                        if review:
+                            self._clear_voice_followup_locked()
+                            self.state["status"] = "下一句录音过长，未加入排队；请缩短后再说（当前任务继续）"
+                            self.state["status_kind"] = "info"
+                            return
+                        self._handle_busy_followup_transcript_locked(text, generation)
+                        return
+                    action = self._finish_late_followup_locked(
+                        text, generation, review=review, owner=owner, outcome=outcome)
+                    if action == "queue":
+                        self._schedule_voice_queue_drain()
+                    elif action == "relisten" and self.state.get("continuous"):
+                        self._schedule_continuous_relisten(self._continuous_epoch)
+                    return
                 _cont = bool(self.state.get("continuous"))
                 _epoch = self._continuous_epoch
                 if _cont:
@@ -4739,14 +4887,23 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                     self._bubble("assistant", err[:260])
         except Exception as exc:
             with self.lock:
-                followup_busy = bool(_followup_busy_hint and self.state.get("busy"))
+                followup = bool(_followup_origin or self._voice_followup_mode)
                 self._clear_voice_followup_locked()
-                if followup_busy:
-                    self.state.update(voice_busy=False, status_kind="info",
-                                      status="处理下一句语音失败，未加入排队（当前任务继续）：" + str(exc)[:140])
+                self.state["voice_busy"] = False
+                if followup:
+                    if self.state.get("busy"):
+                        self.state.update(status_kind="info",
+                                          status="处理下一句语音失败，未加入排队（当前任务继续）：" + str(exc)[:140])
+                    else:
+                        self._append_voice_followup_note_locked(
+                            "处理下一句语音失败，下一句未执行；请重新说一次")
                 else:
-                    self.state.update(voice_busy=False, phase="error", status_kind="error",
+                    self.state.update(phase="error", status_kind="error",
                                       status="处理识别文字失败：" + str(exc)[:160])
+                _cont = bool(self.state.get("continuous"))
+                _epoch = self._continuous_epoch
+            if followup and _cont:
+                self._schedule_continuous_relisten(_epoch)
 
     def _voice_error(self, wav_path: str, exc: Exception, owned: bool) -> None:
         msg = str(exc)[:300]
@@ -4760,15 +4917,25 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                     self.state.update(last_voice_wav=preserved, voice_can_retry=True)
             except OSError:
                 pass
+        followup_origin = False
         with self.lock:
-            followup_busy = bool(self._voice_followup_mode and self.state.get("busy"))
+            followup_origin = bool(self._voice_followup_mode)
+            owner, _outcome = (self._voice_followup_owner_locked()
+                               if followup_origin else ("", None))
             self._clear_voice_followup_locked()
             self.state.update(voice_busy=False, voice_transcript="", voice_review=False,
                               voice_review_truncated_seconds=None)
-            if followup_busy:
-                self.state.update(status_kind="info",
-                                  status="没听清下一句，未加入排队（当前任务继续）：" + msg[:160])
-        if not followup_busy:
+            if followup_origin:
+                if owner == "current" and self.state.get("busy"):
+                    self.state.update(status_kind="info",
+                                      status="没听清下一句，未加入排队（当前任务继续）：" + msg[:160])
+                else:
+                    self._append_voice_followup_note_locked(
+                        "没听清下一句，下一句未执行；请重新说一次" if owner == "late"
+                        else "追加语音未执行（无法确认所属任务，请重新说一次）；" + msg[:120])
+                    if self.state.get("continuous"):
+                        self._continuous_idle_since = time.time()
+        if not followup_origin:
             if self.state.get("continuous"):
                 self.state.update(phase="idle", status_kind="info", result=None,
                                   status="没听清，已继续聆听…（" + msg[:160] + "）")
@@ -4777,6 +4944,8 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                 self.state.update(phase="error", status=msg, status_kind="error",
                                   result={"ok": False, "error": msg, "error_code": "E_VOICE",
                                           "route": "voice", "actions": [], "checks": []})
+        elif owner != "current" and self.state.get("continuous") and not self.state.get("busy"):
+            self._schedule_continuous_relisten(self._continuous_epoch)
         self._bubble("assistant", self.state["status"][:260])
         self._win_show(activate=False)
 
