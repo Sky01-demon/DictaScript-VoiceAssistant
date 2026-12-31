@@ -421,6 +421,14 @@ def _fn_organize(args, ctx):
                 return _err("E_MOVE_OUT_OF_SCOPE", "目标路径越出指定 directory 或指向撤销目录，已整批拒绝且未移动任何文件。")
             if os.path.isdir(dst) and not os.path.isfile(dst):
                 return _err("E_MOVE_INVALID", "目标路径已是文件夹。")
+            anc = os.path.dirname(dst)
+            while anc and not os.path.exists(anc):
+                parent = os.path.dirname(anc)
+                if parent == anc:
+                    break
+                anc = parent
+            if anc and os.path.exists(anc) and not os.path.isdir(anc):
+                return _err("E_MOVE_INVALID", "目标父路径包含普通文件，已整批拒绝且未移动任何文件。")
             size = os.path.getsize(src)
             checked.append({"src": src, "dst": dst, "size": int(size)})
         planned_count = len(checked)
@@ -447,10 +455,11 @@ def _fn_organize(args, ctx):
             _atomic_write_bytes(manifest_path, json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"))
 
         error_info = None
+        error_code = "E_PARTIAL_MOVE"
         for item in checked:
-            ctx.check()
             src, dst, size = item["src"], item["dst"], item["size"]
             try:
+                ctx.check()
                 if _norm(src) == _norm(dst):
                     skipped += 1
                     continue
@@ -470,6 +479,8 @@ def _fn_organize(args, ctx):
                 moved.append({"from": src, "to": final_dst, "size": size})
                 manifest_moves.append({"src": src, "dst": final_dst, "size": size})
             except Exception as exc:
+                if isinstance(exc, ToolError):
+                    error_code = exc.code
                 error_info = f"{type(exc).__name__}: {str(exc)[:120]}"
                 break
 
@@ -484,7 +495,7 @@ def _fn_organize(args, ctx):
         data = {"directory": real_dir, "dry_run": False, "moved": moved, "moved_count": len(moved),
                 "planned_count": planned_count, "skipped_count": skipped, "manifest_path": manifest_path or ""}
         if error_info is not None:
-            env = _err("E_PARTIAL_MOVE", f"部分移动失败（已移动 {len(moved)} 项，未自动重试）：{error_info}",
+            env = _err(error_code, f"部分移动失败（已移动 {len(moved)} 项，未自动重试）：{error_info}",
                        committed=bool(moved), fallback=False, data=data)
             env["side_effect_committed"] = True
             env["safe_to_fallback"] = False
@@ -646,8 +657,12 @@ def _fn_write(args, ctx):
                 snapshot_bytes = bytes(orig_bytes)
                 snapshot_sha = str(orig_sha)
 
-                def undo_overwrite(_p=p, _b=snapshot_bytes, _s=snapshot_sha):
+                written_new_sha = str(new_sha)
+
+                def undo_overwrite(_p=p, _b=snapshot_bytes, _s=snapshot_sha, _new=written_new_sha):
                     try:
+                        if not os.path.isfile(_p) or sha256_file(_p) != _new:
+                            return {"ok": False, "verified": False, "error": "文件内容已被后续修改，拒绝覆盖恢复"}
                         _atomic_write_bytes(_p, _b)
                         ok = (sha256_file(_p) == _s)
                         return {"ok": ok, "verified": ok}
