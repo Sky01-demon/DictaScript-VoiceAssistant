@@ -139,6 +139,8 @@ def parse_website_command(text: str) -> dict[str, str] | None:
     rest = re.sub(r"[。.!！?？,，]+$", "", rest).strip()
     changed = True
     while changed and rest:
+        if rest.replace(" ", "").casefold() in _WEBSITE_ALIASES:
+            break
         changed = False
         for suf in ("网站", "网页", "网页版", "官网", "首页", "主页", "页面", "网址", "吧", "啊", "呀", "谢谢", "一下", "看看"):
             if rest.endswith(suf) and len(rest) > len(suf):
@@ -184,7 +186,9 @@ def is_stop_command(text: str) -> bool:
 def is_continuous_exit_command(text: str) -> bool:
     """Local zero-model exit phrase for the continuous conversation mode."""
     t = re.sub(r"[\s，。.!！?？、]+", "", _clean(text)).lower()
-    return bool(t) and any(k in t for k in _CONTINUOUS_EXIT_PHRASES)
+    if not t or re.search(r"(?:不要|不用|不想|先别|暂时别|勿|禁止|别退出|别结束|别关闭|别停)", t):
+        return False
+    return any(k in t for k in _CONTINUOUS_EXIT_PHRASES)
 
 
 _CN_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
@@ -867,7 +871,7 @@ def route_fast(text: str, cfg: dict[str, Any] | None = None, *,
 
     # 2) open allowlisted app: "打开计算器" / "open calculator"
     # 1.5) explicit website opening (must be checked before the app whitelist):
-    site = parse_website_command(t)
+    site = parse_website_command(raw)
     if site:
         return build(f"本地快捷指令：打开网站 {site['url']}（默认浏览器，未调用模型/截图）",
                      [{"action": "open_url", "url": site["url"]}])

@@ -96,5 +96,26 @@ class AgentLaneIntegrationTests(unittest.TestCase):
         self.assertEqual(r_ok.get("say"), "TEXT_LANE_SENTINEL")
 
 
+class RouterNegationAndAliasTests(unittest.TestCase):
+    def test_continuous_exit_negation_not_treated_as_exit(self):
+        for bad in ("不要退出对话", "别退出对话", "不要停止聆听", "先别退出持续对话", "我不想退出对话", "不要关闭持续对话"):
+            self.assertFalse(router.is_continuous_exit_command(bad), bad)
+        for good in ("退出对话", "请退出对话", "停止聆听", "退出持续对话"):
+            self.assertTrue(router.is_continuous_exit_command(good), good)
+
+    def test_tieba_alias_not_stripped_as_modal_ba(self):
+        self.assertIn("贴吧", router._WEBSITE_ALIASES)
+        p1 = router.parse_website_command("打开贴吧")
+        self.assertIsNotNone(p1)
+        self.assertEqual(p1["url"], router._WEBSITE_ALIASES["贴吧"])
+        p2 = router.parse_website_command("打开百度贴吧")
+        self.assertIsNotNone(p2)
+        self.assertEqual(p2["url"], router._WEBSITE_ALIASES["贴吧"])
+        plan = router.route_fast("打开贴吧", config.default_config())
+        self.assertIsNotNone(plan, "route_fast must open tieba locally instead of falling through to vision")
+        self.assertEqual(plan["actions"][0].get("action"), "open_url")
+        self.assertEqual(plan["actions"][0].get("url"), router._WEBSITE_ALIASES["贴吧"])
+
+
 if __name__ == "__main__":
     unittest.main()
