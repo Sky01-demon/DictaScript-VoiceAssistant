@@ -67,6 +67,10 @@ def _norm_cell(v: Any) -> Any:
 _MACRO_EXTS = (".xlsm", ".xltm", ".xlam")
 
 
+class MacroFormatError(ValueError):
+    """Raised when an Office format with VBA macros is refused."""
+
+
 def _refuse_macro_format(path: str) -> None:
     """Refuse macro-enabled Office formats before loading/saving.
 
@@ -75,7 +79,7 @@ def _refuse_macro_format(path: str) -> None:
     low = str(path).lower()
     for ext in _MACRO_EXTS:
         if low.endswith(ext):
-            raise ValueError(f"macOS 后端不支持保留 VBA 宏的 {ext} 文件读写")
+            raise MacroFormatError(f"macOS 后端不支持保留 VBA 宏的 {ext} 文件写入/读取")
 
 
 def _text_safe(v: Any) -> Any:
@@ -155,6 +159,9 @@ def _atomic_save_wb(wb, path: str) -> None:
 def sheet_read(path: str, sheet_name: str | None = None, max_rows: int = 5000) -> dict[str, Any]:
     import openpyxl
 
+    if str(path).lower().endswith(".xlam"):
+        raise MacroFormatError("macOS 后端不支持读取 .xlam 宏加载项文件")
+
     wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
     wb_formula = None
     try:
@@ -206,12 +213,14 @@ def sheet_read(path: str, sheet_name: str | None = None, max_rows: int = 5000) -
                 "sheet_name": chosen,
                 "sheets": sheets,
                 "columns": [],
+                "raw_first_row": [],
                 "rows": [],
                 "row_count": 0,
                 "total_rows": 0,
                 "truncated": truncated,
             }
-        columns = [str(c) if c is not None else "" for c in matrix[0]]
+        raw_first_row = list(matrix[0])
+        columns = [str(c) if c is not None else "" for c in raw_first_row]
         data_rows = matrix[1:]
         if len(data_rows) > max_rows:
             truncated = True
@@ -220,6 +229,7 @@ def sheet_read(path: str, sheet_name: str | None = None, max_rows: int = 5000) -
             "sheet_name": chosen,
             "sheets": sheets,
             "columns": columns,
+            "raw_first_row": raw_first_row,
             "rows": data_rows,
             "row_count": len(data_rows),
             # Physical last non-empty row including header (matches Windows UsedRange semantics).

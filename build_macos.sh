@@ -143,7 +143,7 @@ for dist in sorted(metadata.distributions(), key=lambda d: (d.metadata["Name"] o
     copied = []
     for f in dist.files or []:
         fn = Path(str(f)).name.upper()
-        if ".dist-info" in str(f) and (fn.startswith("LICENSE") or fn.startswith("COPYING") or fn.startswith("NOTICE")):
+        if ".dist-info" in str(f) and (fn.startswith("LICENSE") or fn.startswith("LICENCE") or fn.startswith("COPYING") or fn.startswith("NOTICE")):
             src = Path(dist.locate_file(f))
             if src.is_file():
                 dst_dir = out / f"{name}-{dist.version}"

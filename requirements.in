@@ -6,6 +6,7 @@ openpyxl
 pillow
 pyinstaller
 pyobjc-framework-applicationservices
+pyobjc-framework-cocoa
 pyobjc-framework-quartz
 pyobjc-framework-security
 pytest

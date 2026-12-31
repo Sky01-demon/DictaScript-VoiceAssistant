@@ -218,7 +218,6 @@ class OfficeReviewTests(unittest.TestCase):
     def test_styled_blank_row_matches_windows_semantics(self):
         import openpyxl
         from openpyxl.styles import Font
-        import macos_office
         p = self.d / "styled.xlsx"
         wb = openpyxl.Workbook()
         ws = wb.active
@@ -227,8 +226,9 @@ class OfficeReviewTests(unittest.TestCase):
         ws.append([3, 4])
         ws.cell(row=6, column=1).font = Font(bold=True)  # styled but empty
         wb.save(p)
-        res = macos_office.sheet_append(str(p), [["n", "m"]])
-        self.assertEqual(res["total_rows"], 4, res)
+        env, v = self._append_and_verify(p, [["n", "m"]])
+        self.assertEqual(env["data"]["total_rows"], 4, env)
+        self.assertTrue(v["verified"], v)
         wb2 = openpyxl.load_workbook(p)
         self.assertEqual(wb2.active.cell(row=4, column=1).value, "n")
 
@@ -239,9 +239,12 @@ class OfficeReviewTests(unittest.TestCase):
         ws = wb.active
         ws.append(["a", "b", "c"])
         ws.append([1, 2, 3])
+        ws.merge_cells("A1:B1")
         wb.save(p)
         env, v = self._append_and_verify(p, [["m"]])
         self.assertTrue(v["verified"], v)
+        wb2 = openpyxl.load_workbook(p)
+        self.assertEqual(wb2.active.cell(row=3, column=1).value, "m")
 
     def test_commit_then_raise_is_not_safe_to_fallback(self):
         import openpyxl
@@ -253,8 +256,10 @@ class OfficeReviewTests(unittest.TestCase):
         wb.active.append(["a"])
         wb.save(p)
         real = macos_office.sheet_append
+        calls = []
 
         def commit_then_raise(path, rows, sheet_name=None):
+            calls.append(rows)
             real(path, rows, sheet_name)
             raise RuntimeError("after commit")
 
@@ -262,6 +267,58 @@ class OfficeReviewTests(unittest.TestCase):
             with self.assertRaises(ToolError) as cm:
                 to._office_sheet_append({"path": str(p), "rows": [["z"]]}, _ctx())
         self.assertFalse(cm.exception.safe_to_fallback)
+        self.assertEqual(len(calls), 1, "must not retry / duplicate write after commit")
+        wb2 = openpyxl.load_workbook(p)
+        vals = [r[0] for r in wb2.active.iter_rows(values_only=True)]
+        self.assertEqual(vals, ["a", "z"])
+
+    def test_numeric_first_row_generates_column_headers(self):
+        import openpyxl
+        import tools_office as to
+        p = self.d / "numeric_first.xlsx"
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.append([1, 2])
+        ws.append([3, 4])
+        wb.save(p)
+        res = to._read_sheet_via_progid("auto", str(p), None, max_rows=100)
+        self.assertEqual(res["columns"], ["列1", "列2"])
+        self.assertEqual(res["rows"], [[1, 2], [3, 4]])
+        self.assertEqual(res["row_count"], 2)
+
+    def test_macro_refusal_surfaces_clear_reason(self):
+        import tools_office as to
+        from tool_registry import ToolError
+        p_xlsm = self.d / "macro.xlsm"
+        p_xlsm.write_bytes(b"fake")
+        with self.assertRaises(ToolError) as cm1:
+            to._office_sheet_append({"path": str(p_xlsm), "rows": [["x"]]}, _ctx())
+        self.assertIn("VBA", cm1.exception.message)
+        self.assertNotIn("(ValueError)", cm1.exception.message)
+
+        p_xlam = self.d / "addin.xlam"
+        p_xlam.write_bytes(b"fake")
+        with self.assertRaises(ToolError) as cm2:
+            to._read_sheet_via_progid("auto", str(p_xlam), None, max_rows=10)
+        self.assertIn(".xlam", cm2.exception.message)
+
+    def test_register_write_undo_cleans_backup_on_record_undo_error(self):
+        import glob
+        import tools_office as to
+        p = self.d / "bak_clean.xlsx"
+        p.write_bytes(b"orig")
+
+        class BadTctx:
+            def record_undo(self, label, fn):
+                raise RuntimeError("undo stack full")
+
+        ctx = _ctx()
+        ctx.task_ctx = BadTctx()
+        before = set(glob.glob(str(Path(tempfile.gettempdir()) / "ds_office_bak_*.tmp")))
+        with self.assertRaises(RuntimeError):
+            to._register_write_undo(ctx, str(p), True, "sha", b"orig")
+        after = set(glob.glob(str(Path(tempfile.gettempdir()) / "ds_office_bak_*.tmp")))
+        self.assertEqual(after - before, set(), "ds_office_bak_* must be cleaned up if record_undo raises")
 
     def test_date_and_formula_read(self):
         import datetime
@@ -281,14 +338,33 @@ class OfficeReviewTests(unittest.TestCase):
 @unittest.skipUnless(IS_MACOS, "macOS only")
 class VerificationHonestyTests(unittest.TestCase):
     def test_password_detection_uses_metadata_hints(self):
+        import macos_ax as da_m
         from rpa_backend import macos_ax as m
-        attrs = {"AXSubrole": "", "AXPlaceholderValue": "请输入密码"}
+        attrs = {"AXSubrole": "", "AXPlaceholderValue": ""}
+        positives = [
+            "请输入密码", "口令", "验证码", "Password", "Enter PIN", "PIN code",
+            "API token", "Access Token", "Secret key", "Passcode",
+        ]
+        negatives = [
+            "姓名", "Shipping address", "Mapping", "Spinner", "Token count",
+            "Max token limit", "Shopping cart",
+        ]
         with patch.object(m, "_ax_subrole", side_effect=lambda el: attrs.get("AXSubrole", "")), \
                 patch.object(m, "_ax_role", return_value="AXTextField"), \
-                patch.object(m, "_ax_attr", side_effect=lambda el, a, *d: attrs.get(a)):
+                patch.object(m, "_ax_attr", side_effect=lambda el, a, *d: attrs.get(a)), \
+                patch.object(da_m, "_ax_attr", side_effect=lambda el, a, *d: attrs.get(a)):
+            for txt_val in positives:
+                attrs["AXPlaceholderValue"] = txt_val
+                self.assertTrue(m._ax_is_password(object()), f"rpa_backend missed: {txt_val}")
+                self.assertTrue(da_m._ax_is_password(object(), "AXTextField"), f"desktop-agent missed: {txt_val}")
+            for txt_val in negatives:
+                attrs["AXPlaceholderValue"] = txt_val
+                self.assertFalse(m._ax_is_password(object()), f"rpa_backend false positive: {txt_val}")
+                self.assertFalse(da_m._ax_is_password(object(), "AXTextField"), f"desktop-agent false positive: {txt_val}")
+            attrs["AXPlaceholderValue"] = "Shipping address"
+            attrs["AXSubrole"] = "AXSecureTextField"
             self.assertTrue(m._ax_is_password(object()))
-            attrs["AXPlaceholderValue"] = "姓名"
-            self.assertFalse(m._ax_is_password(object()))
+            self.assertTrue(da_m._ax_is_password(object(), "AXTextField"))
 
     def test_index_readback_reads_requested_match(self):
         import tools_desktop as td
@@ -369,9 +445,24 @@ class VerificationHonestyTests(unittest.TestCase):
     def test_window_action_honours_activated_false(self):
         from rpa_backend import desktop_ops, windows as rwin
         fake_win = {"hwnd": 555, "pid": 999999, "title": "Notes", "processName": "Notes"}
-        with patch.object(rwin, "find_windows", return_value=[fake_win]),                 patch.object(rwin, "activate", return_value={"hwnd": 555, "activated": False}):
+        with patch.object(desktop_ops.host_window, "external", return_value=True), \
+                patch.object(rwin, "find_windows", return_value=[fake_win]), \
+                patch.object(rwin, "activate", return_value={"hwnd": 555, "activated": False}) as act_mock:
             res = desktop_ops.window_action(action="activate", title="Notes")
+        act_mock.assert_called_once_with(555)
         self.assertFalse(res["success"])
+        self.assertIn("未能确认", res.get("error", ""))
+
+    def test_forget_cached_master_key_clears_memory_backend(self):
+        import macos_platform
+        with patch.dict(os.environ, {"DICTASCRIPT_KEYCHAIN_BACKEND": "memory"}):
+            macos_platform.forget_cached_master_key()
+            k1 = macos_platform._load_or_create_master_key()
+            self.assertEqual(macos_platform._load_or_create_master_key(), k1)
+            macos_platform.forget_cached_master_key()
+            self.assertIsNone(macos_platform._MEMORY_MASTER_KEY)
+            k2 = macos_platform._load_or_create_master_key()
+            self.assertNotEqual(k1, k2)
 
 
 @unittest.skipUnless(IS_MACOS, "macOS only")
@@ -433,6 +524,37 @@ app.run()
             proc.terminate()
             proc.wait(timeout=5)
             shutil.rmtree(src.parent, ignore_errors=True)
+
+
+
+
+class ExportedReplayStandaloneTests(unittest.TestCase):
+    """Cross-platform test: exported replay.py must run from a temp dir without desktop-agent on sys.path."""
+
+    def test_exported_replay_runs_without_top_level_host_window(self):
+        import subprocess
+        import scriptgen
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td).resolve() / "compiled"
+            rec = {
+                "id": "standalone-replay-1",
+                "name": "Standalone Replay",
+                "steps": [{"action": "wait", "ms": 10}],
+            }
+            scriptgen.compile_recording(rec, str(out), title="Standalone Replay")
+            replay = next(out.rglob("replay.py"))
+            env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+            proc = subprocess.run(
+                [sys.executable, "-I", str(replay), "--dry-run"],
+                cwd=str(replay.parent),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr[-500:])
+            self.assertNotIn("ModuleNotFoundError", proc.stderr)
 
 
 if __name__ == "__main__":

@@ -34,7 +34,7 @@ macOS 分支（`feat/macos-support`）的凭据与完整性保护不使用 Windo
 - **文件路径**：Office 写入受保护根目录限制（`/System`、`/Library`、`/Applications`、`/usr`、
   `/bin`、`/sbin`、`/etc`、`/private/etc`、`/var/db`、`/private/var/db`、`~/.Trash`、
   `~/Library/Keychains`、`~/Library/LaunchAgents`），并按 `realpath` 校验符号链接；
-  宏文件说明：`office_sheet_append` 与 `office_doc_read` 会在打开 `.xlsm` / `.xltm` / `.xlam` 前拒绝；`office_sheet_read` 仍会以只读方式打开这类文件读取单元格内容，不会保存，因此不会改写或剥离宏。
+  宏文件说明：`office_sheet_append` 与 `office_doc_read` 会在打开 `.xlsm` / `.xltm` / `.xlam` 前拒绝；`office_sheet_read` 支持以只读方式读取 `.xlsm` / `.xltm` 的单元格内容（不会保存，因此不会改写或剥离宏），不支持 `.xlam`。
 - **打开目标**：`app_open` 仅接受 http/https 网址、白名单应用与普通文件，拒绝 `.command`、
   `.sh`、任意 `.app` 包（含 `.APP`、符号链接与 `.app/Contents/MacOS` 内程序）等可执行目标。
 - **AX 目标**：hwnd 过期或无法唯一匹配 AXWindow 时 fail-closed 返回空根，不回退到前台应用或

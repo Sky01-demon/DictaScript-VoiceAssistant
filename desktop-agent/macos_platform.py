@@ -638,6 +638,7 @@ def is_redirected_path(path: Path, *, strict: bool = False) -> bool:
 
 def forget_cached_master_key() -> None:
     """Drop the in-process master-key cache (does not touch the Keychain item)."""
-    global _MASTER_KEY_CACHE
+    global _MASTER_KEY_CACHE, _MEMORY_MASTER_KEY
     with _MASTER_KEY_LOCK:
         _MASTER_KEY_CACHE = None
+        _MEMORY_MASTER_KEY = None

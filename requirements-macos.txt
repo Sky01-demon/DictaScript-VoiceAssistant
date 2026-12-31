@@ -541,6 +541,7 @@ pyobjc-framework-cocoa==13.1 \
     --hash=sha256:97c0be3d7142597a7d895fe5e79721e9d2500a472136c017f0cbf27b18d3dda1 \
     --hash=sha256:a1c1de3cdb469d66a7514a4c038f41eb8410f8ae1bbaf5fc56a297cd1607bf7a
     # via
+    #   -r requirements.in
     #   pyobjc-framework-applicationservices
     #   pyobjc-framework-coretext
     #   pyobjc-framework-quartz
@@ -584,7 +585,9 @@ pyobjc-framework-security==13.1 \
     --hash=sha256:81a7c6337d1ba34b016b5fef86ee3677fdef6abcb5b46817e29526d0fde083ca \
     --hash=sha256:8da524adbd07881b66e4b6b3de75c8c7051a4c6480081a96cd0e533f9fd1f60d \
     --hash=sha256:9040f43f0ebda725f120b9d9aa435d875a42069e619a831304807530827af1d9
-    # via pywebview
+    # via
+    #   -r requirements.in
+    #   pywebview
 pyobjc-framework-uniformtypeidentifiers==13.1 \
     --hash=sha256:a2d8c9e94528dda9e6b95b1a1fd407c8ce33092b5ed7df869a634cdb82889d1a \
     --hash=sha256:ce86daab419e96faece6dc6a707f4173cc4823ccdd7649e17fc36d08b8e632c6

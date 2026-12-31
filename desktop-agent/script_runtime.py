@@ -1,8 +1,10 @@
 """The small, closed DictaScript instruction set, shared by GUI and Python export.
 
-This module is also copied verbatim into the generated replay.py. It only imports
-the standard library. The caller supplies trusted Windows services, never a module
-name, filename, event handler, selector program or executable from a recording.
+This module is also copied verbatim into the generated replay.py. At top level it
+only imports the standard library (macOS-only helpers such as host_window and
+rpa_backend.macos_ax are imported lazily inside _mac_control). The caller supplies
+trusted platform services, never a module name, filename, event handler, selector
+program or executable from a recording.
 """
 from __future__ import annotations
 
@@ -14,8 +16,6 @@ import sys
 import time
 import unicodedata
 from pathlib import Path
-
-import host_window
 
 
 PLAN_SCHEMA = "dictascript.plan/1"
@@ -443,13 +443,17 @@ class Player:
         self.foreground(windows, target if isinstance(target, dict) and "app" in target else None)
         cur_hwnd, cur_pid, _cur_app = self.identity
         require(int(cur_hwnd) == int(hwnd) and int(cur_pid) == int(pid), "前台窗口已变化，已停止。")
+        try:
+            import host_window as _host_window
+        except Exception:
+            raise Refused("无法核实前台窗口，已停止。")
         live_pid = getattr(windows, "_window_pid", None)
         window = {"hwnd": int(hwnd), "pid": int(pid)}
         try:
-            external_ok = bool(host_window.external(window, live_pid if callable(live_pid) else None))
+            external_ok = bool(_host_window.external(window, live_pid if callable(live_pid) else None))
         except Exception:
             external_ok = False
-        require(external_ok and not host_window.is_self(int(pid), int(hwnd)),
+        require(external_ok and not _host_window.is_self(int(pid), int(hwnd)),
                 "目标窗口已变化或属于助手，已停止。")
         desc = {"window": window, "path": target.get("path") or [], "strict": True}
         try:
@@ -459,7 +463,7 @@ class Player:
         except Exception:
             raise Refused("无法核实目标控件，已停止。")
         el_pid = int(info.get("processId") or 0)
-        require(el_pid == int(pid) and not host_window.is_self(el_pid, int(hwnd)),
+        require(el_pid == int(pid) and not _host_window.is_self(el_pid, int(hwnd)),
                 "目标控件不属于当前前台窗口或属于助手，已停止。")
         require(bool(info.get("enabled", True)) and not info.get("offscreen"), "控件不可用或为密码框。")
         if kind in ("type", "settext"):

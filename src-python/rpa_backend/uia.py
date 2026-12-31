@@ -221,13 +221,6 @@ IS_MACOS = sys.platform == "darwin"
 IS_WINDOWS = sys.platform == "win32"
 
 
-def _mac_activate_checked(hwnd: int) -> None:
-    """macOS：激活并核实；activated=False 时抛错，不再继续操作控件。"""
-    res = win.activate(int(hwnd))
-    if sys.platform == "darwin" and isinstance(res, dict) and res.get("activated") is False:
-        raise UiaError("not_frontmost", "未能确认目标窗口已到前台，已停止控件操作")
-
-
 def _use_mac_ax() -> bool:
     """真实 macOS 运行时走 AXUIElement；单测 mock 了 Windows UIA 逻辑时不走。"""
     if not IS_MACOS:

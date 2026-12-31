@@ -410,7 +410,11 @@ def _ax_identifier(el: Any) -> str:
 
 
 _AX_PASSWORD_NAME_HINTS = re.compile(
-    r"(password|passwd|passcode|passphrase|secret|pin|token|密码|口令|密钥)",
+    r"(?:(?<![a-z])(?:password|passwd|passcode|passphrase|secret|pwd|otp)(?![a-z])"
+    r"|\bpin(?:\s*(?:code|number))?\b"
+    r"|\b(?:auth|access|api|bearer|refresh|session|security|secret|personal|oauth|login|verify|verification|private|csrf)[ _-]*token\b"
+    r"|\btoken\b(?!\s*(?:count|limit|usage|budget|length|size|rate|cost|price|per|s\b))"
+    r"|密码|口令|密钥|验证码)",
     re.IGNORECASE,
 )
 

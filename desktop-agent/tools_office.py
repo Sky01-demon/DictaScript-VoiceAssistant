@@ -236,8 +236,16 @@ def _read_sheet_via_progid(progid: str, path: str, sheet_name: str | None, max_r
             r = macos_office.sheet_read(path, sheet_name=sheet_name, max_rows=max_rows)
         except KeyError as exc:
             raise ToolError("E_SHEET_NOT_FOUND", f"未找到工作表：{sheet_name}", layer=LAYER, safe_to_fallback=True) from exc
-        # 与 Windows 相同的表头判定（_parse_table）：首行不是表头时生成 列N 并把首行当数据。
-        matrix = [list(r["columns"])] + [list(x) for x in r["rows"]] if (r["columns"] or r["rows"]) else []
+        except macos_office.MacroFormatError as exc:
+            raise ToolError("E_SHEET_READ_FAILED", str(exc), layer=LAYER, safe_to_fallback=True) from exc
+        # 与 Windows 相同的表头判定（_parse_table）：保留首行原始类型（数值首行不当表头）。
+        raw_first = r.get("raw_first_row")
+        if raw_first is not None and (raw_first or r["rows"]):
+            matrix = [list(raw_first)] + [list(x) for x in r["rows"]]
+        elif r["columns"] or r["rows"]:
+            matrix = [list(r["columns"])] + [list(x) for x in r["rows"]]
+        else:
+            matrix = []
         cols, rows = _parse_table(matrix) if matrix else ([], [])
         truncated = bool(r["truncated"])
         if len(rows) > max_rows:
@@ -299,46 +307,60 @@ def _register_write_undo(ctx, path: str, existed_before: bool, written_sha: str 
             return  # 没有写入前的原始字节，无法安全撤销：不登记假的撤销
         bak_fd, bak_path = tempfile.mkstemp(prefix="ds_office_bak_", suffix=".tmp")
         try:
-            if hasattr(os, "fchmod"):
-                os.fchmod(bak_fd, 0o600)
-        except OSError:
-            pass
-        with os.fdopen(bak_fd, "wb") as f:
-            f.write(original_bytes)
             try:
-                f.flush()
-                os.fsync(f.fileno())
+                if hasattr(os, "fchmod"):
+                    os.fchmod(bak_fd, 0o600)
             except OSError:
                 pass
-        orig_sha = hashlib.sha256(original_bytes).hexdigest()
-
-        def undo_restore(p=path, b=bak_path, sha=orig_sha):
-            try:
-                if not os.path.isfile(b):
-                    return {"ok": False, "error": "备份文件已不存在，无法恢复。"}
-                tmp = p + ".undo_tmp"
-                with open(b, "rb") as src, open(tmp, "wb") as dst:
-                    shutil.copyfileobj(src, dst)
-                    try:
-                        dst.flush()
-                        os.fsync(dst.fileno())
-                    except OSError:
-                        pass
-                os.replace(tmp, p)
+            with os.fdopen(bak_fd, "wb") as f:
+                bak_fd = -1
+                f.write(original_bytes)
                 try:
-                    os.chmod(p, 0o600)
+                    f.flush()
+                    os.fsync(f.fileno())
                 except OSError:
                     pass
-                ok = os.path.isfile(p) and _sha256_file(p) == sha
-                if ok:
+            orig_sha = hashlib.sha256(original_bytes).hexdigest()
+
+            def undo_restore(p=path, b=bak_path, sha=orig_sha):
+                try:
+                    if not os.path.isfile(b):
+                        return {"ok": False, "error": "备份文件已不存在，无法恢复。"}
+                    tmp = p + ".undo_tmp"
+                    with open(b, "rb") as src, open(tmp, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+                        try:
+                            dst.flush()
+                            os.fsync(dst.fileno())
+                        except OSError:
+                            pass
+                    os.replace(tmp, p)
                     try:
-                        os.remove(b)
+                        os.chmod(p, 0o600)
                     except OSError:
                         pass
-                return {"ok": ok, "verified": ok} if ok else {"ok": False, "error": "恢复后哈希校验不一致。"}
-            except Exception as exc:
-                return {"ok": False, "error": f"恢复原文件失败：{type(exc).__name__}"}
-        tctx.record_undo("恢复原文件", undo_restore)
+                    ok = os.path.isfile(p) and _sha256_file(p) == sha
+                    if ok:
+                        try:
+                            os.remove(b)
+                        except OSError:
+                            pass
+                    return {"ok": ok, "verified": ok} if ok else {"ok": False, "error": "恢复后哈希校验不一致。"}
+                except Exception as exc:
+                    return {"ok": False, "error": f"恢复原文件失败：{type(exc).__name__}"}
+            tctx.record_undo("恢复原文件", undo_restore)
+        except BaseException:
+            if bak_fd >= 0:
+                try:
+                    os.close(bak_fd)
+                except OSError:
+                    pass
+            try:
+                if os.path.exists(bak_path):
+                    os.remove(bak_path)
+            except OSError:
+                pass
+            raise
     else:
         def undo_remove_new(p=path, sha=written_sha):
             try:
@@ -712,6 +734,10 @@ def _office_sheet_append(args, ctx):
         import macos_office
         try:
             res = macos_office.sheet_append(path, [list(r) for r in norm_rows], sheet_name=args.get("sheet_name") or None)
+        except macos_office.MacroFormatError as exc:
+            changed = _mac_commit_state(path, orig_sha)
+            raise ToolError("E_SHEET_APPEND_FAILED", str(exc),
+                            layer=LAYER, safe_to_fallback=not changed) from exc
         except Exception as exc:
             changed = _mac_commit_state(path, orig_sha)
             raise ToolError("E_SHEET_APPEND_FAILED", f"追加工作簿失败（{type(exc).__name__}）。",
@@ -1097,6 +1123,9 @@ def _office_doc_read(args, ctx):
         st_before = os.stat(path)
         try:
             part = macos_office.doc_read(path, max_chars=max_chars)
+        except macos_office.MacroFormatError as exc:
+            raise ToolError("E_DOC_READ_FAILED", str(exc),
+                            layer=LAYER, safe_to_fallback=True) from exc
         except Exception as exc:
             raise ToolError("E_DOC_READ_FAILED", f"读取 Word 文档失败（{type(exc).__name__}）。",
                             layer=LAYER, safe_to_fallback=True) from exc

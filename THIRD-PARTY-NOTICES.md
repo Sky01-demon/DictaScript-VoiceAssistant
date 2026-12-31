@@ -15,7 +15,7 @@
 
 macOS 分支（`feat/macos-support`）使用以下额外组件，许可各自适用：
 
-- **PyObjC**（MIT）：`requirements-macos.txt` 锁定并引用以下 7 个 framework 包——
+- **PyObjC**（MIT）：`requirements-macos.txt` 锁定并引用以下 8 个包（`pyobjc-core` 及 7 个 framework 包）——
   `pyobjc-core`、`pyobjc-framework-Cocoa`、`pyobjc-framework-Quartz`、
   `pyobjc-framework-ApplicationServices`、`pyobjc-framework-CoreText`、
   `pyobjc-framework-Security`（Keychain 主密钥 `SecItemAdd`/`SecItemCopyMatching`）、
