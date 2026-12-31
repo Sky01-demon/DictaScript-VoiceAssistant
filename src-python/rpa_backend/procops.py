@@ -16,6 +16,8 @@ _MAC_APPS = {
     # Terminal 不在默认白名单：它是可执行任意命令的 shell 宿主
     '/System/Library/CoreServices/Finder.app',
     '/System/Applications/Preview.app',
+    # charmap -> Font Book（actions.MAC_OPEN_APPS）
+    '/System/Applications/Font Book.app',
 }
 
 

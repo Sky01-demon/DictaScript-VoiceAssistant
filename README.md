@@ -357,10 +357,24 @@ open dist/DictaScript.app
 - Office 写入路径限制在受保护根目录之外（`/System`、`/Library`、`/Applications`、`/usr`、
   `/bin`、`/sbin`、`/etc`、`/private/etc`、`/var/db`、`/private/var/db`、`~/.Trash`、
   `~/Library/Keychains`、`~/Library/LaunchAgents` 等），并对符号链接解析后的真实路径做校验。
-  `.xlsm` / `.xltm` / `.xlam` 等宏文件在打开前即被拒绝。
+  宏文件说明：`office_sheet_append` 与 `office_doc_read` 会在打开 `.xlsm` / `.xltm` / `.xlam` 前拒绝；`office_sheet_read` 仍会以只读方式打开这类文件读取单元格内容，不会保存，因此不会改写或剥离宏。
 - `app_open` 仅允许 http/https 网址、白名单应用与普通文件，拒绝 `.command` / `.sh` /
   任意 `.app` 包（含大写 `.APP`、指向 `.app` 的符号链接与 `.app/Contents/MacOS` 内程序）
   等可执行目标；`Terminal.app` 不在白名单内。
+
+### Keychain 重新签名与迁移说明
+
+- 当前 macOS 构建使用 ad-hoc 签名（`codesign --sign -`），**未做 Apple 公证（notarization）**，也没有 Developer ID 签名。
+  每次重新构建，ad-hoc 签名的代码身份都会变化。
+- Keychain 条目的访问控制（ACL）绑定创建它的程序身份。重新构建或重新签名后首次读取
+  `DictaScript.MasterKey.v1` 时，macOS 可能弹出一次性的钥匙串授权提示，需要用户输入登录密码并选择「始终允许」。
+  如果用户拒绝，读取会失败并直接报错，程序**不会**新建或覆盖主密钥。
+- 本实现不保存 Keychain persistent reference，因此没有需要清理的持久引用。
+- 主密钥轮换：直接替换主密钥会让已保存的 API Key 无法解密。需要轮换时，应先用旧主密钥解密已保存的密钥，
+  写入新主密钥后再重新加密保存；当前版本不提供自动轮换。`macos_platform.forget_cached_master_key()`
+  只清除进程内缓存，不改动钥匙串条目。
+- 第三方依赖的许可文本：`build_macos.sh` 会把 `.venv` 中已安装发行包的 LICENSE/COPYING/NOTICE 文件复制到
+  `.app` 的 `Contents/Resources/licenses/third-party/`，并生成清单。找不到许可文件的包会列在清单里，仍需人工核对。
 
 ## 开发与验证（非日常使用）
 

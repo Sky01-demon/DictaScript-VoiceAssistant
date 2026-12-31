@@ -242,6 +242,9 @@ def _cursor_pos() -> tuple[int, int] | None:
     return None
 
 
+_MAC_WORK_AREA_RECT: dict[str, Any] = {"rect": None}
+
+
 def _work_area_for_hwnd(hwnd: int) -> tuple[int, int, int, int] | None:
     """Physical-pixel work area (rcWork) of the monitor containing/nearest hwnd.
 
@@ -251,10 +254,16 @@ def _work_area_for_hwnd(hwnd: int) -> tuple[int, int, int, int] | None:
     """
     try:
         if sys.platform == "darwin":
-            w, h = _screen_size()
-            # macOS: the visible work area is approximately the full screen
-            # (no taskbar equivalent; Dock/MenuBar are handled by Cocoa).
-            return 0, 0, int(w), int(h)
+            # macOS：取包含该窗口（Cocoa 坐标，点）的那块显示器的可见区域
+            # （扣除菜单栏与 Dock），支持多显示器与负坐标。
+            import macos_platform
+            rect = _MAC_WORK_AREA_RECT.get("rect")
+            if rect is None:
+                # 不知道窗口位置时，用鼠标所在显示器（用户正在操作的那块屏）。
+                cur = _cursor_pos()
+                if cur is not None:
+                    rect = (int(cur[0]), int(cur[1]), 1, 1)
+            return tuple(int(v) for v in macos_platform.work_area_for_rect(rect))
         if not hwnd:
             return None
         hmon = user32.MonitorFromWindow(wintypes.HWND(int(hwnd)), 2)  # DEFAULTTONEAREST
@@ -4870,7 +4879,10 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
             if g <= self._drag_gen:
                 return {"ok": False, "stale": True, "gen": self._drag_gen}
             self._restore_edge_hidden()
-            r = self._rect() if self._resolve_hwnd() else None
+            if sys.platform == "darwin" and user32 is None:
+                r = self._rect()
+            else:
+                r = self._rect() if self._resolve_hwnd() else None
             if not r:
                 return {"ok": False}
             if local_x is not None and local_y is not None:
@@ -5023,8 +5035,11 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                     self._restore_edge_hidden()
                 h = self._resolve_hwnd()
                 r = self._rect()
-                if not h or not r:
+                cocoa = sys.platform == "darwin" and user32 is None
+                if (not h and not cocoa) or not r:
                     return {"ok": False, "error": "窗口尚未就绪，无法缩成小窗"}
+                if cocoa:
+                    _MAC_WORK_AREA_RECT["rect"] = tuple(int(v) for v in r)
                 x, y, w, hgt = int(r[0]), int(r[1]), int(r[2]), int(r[3])
                 self._mini_restore = {"rect": [x, y, w, hgt],
                                       "compact": bool(self.state.get("compact"))}

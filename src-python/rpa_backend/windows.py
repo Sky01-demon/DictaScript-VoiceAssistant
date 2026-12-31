@@ -581,6 +581,19 @@ else:
                 app.activateWithOptions_(NSApplicationActivateIgnoringOtherApps)
         except Exception:
             pass
+        # 应用级激活只会把该应用的某个窗口带到前面；再对指定窗口 AXRaise +
+        # AXMain，确保同一应用的多个窗口中被激活的是请求的那一个。
+        try:
+            from . import macos_ax as _max
+            ax_win = _max._ax_window_for_hwnd(int(hwnd))[0]
+            if ax_win is not None and _max._AS is not None:
+                _max._AS.AXUIElementPerformAction(ax_win, "AXRaise")
+                try:
+                    _max._AS.AXUIElementSetAttributeValue(ax_win, "AXMain", True)
+                except Exception:
+                    pass
+        except Exception:
+            pass
         # 核实前台窗口确实是我们要求的那个（不是"调用了激活 API"就算成功）。
         deadline = time.time() + max(0.1, int(timeout_ms) / 1000.0)
         activated = False

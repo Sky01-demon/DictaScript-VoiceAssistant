@@ -373,9 +373,80 @@ def screen_size() -> tuple[int, int]:
     return 1440, 900
 
 
+def screens_macos() -> list[dict[str, Any]]:
+    """All displays as top-left-origin rects (points), same space as CGEvent/CGWindow.
+
+    Cocoa NSScreen uses a bottom-left origin on the primary display; convert.
+    Each item: {"frame": (l, t, r, b), "visible": (l, t, r, b)} where visible
+    excludes the menu bar and Dock.
+    """
+    out: list[dict[str, Any]] = []
+    try:
+        import Quartz  # type: ignore
+        main_h = float(Quartz.CGDisplayBounds(Quartz.CGMainDisplayID()).size.height)
+        try:
+            from AppKit import NSScreen  # type: ignore
+            screens = list(NSScreen.screens() or [])
+        except Exception:
+            screens = []
+        if screens:
+            for sc in screens:
+                f = sc.frame()
+                v = sc.visibleFrame()
+                def conv(rc):
+                    l = float(rc.origin.x)
+                    b = float(rc.origin.y)
+                    w = float(rc.size.width)
+                    h = float(rc.size.height)
+                    top = main_h - (b + h)
+                    return (int(round(l)), int(round(top)), int(round(l + w)), int(round(top + h)))
+                out.append({"frame": conv(f), "visible": conv(v)})
+            return out
+        err, ids, count = Quartz.CGGetActiveDisplayList(16, None, None)
+        for did in list(ids or [])[: int(count or 0)]:
+            bnd = Quartz.CGDisplayBounds(did)
+            l, t = int(round(bnd.origin.x)), int(round(bnd.origin.y))
+            out.append({"frame": (l, t, l + int(round(bnd.size.width)), t + int(round(bnd.size.height))),
+                        "visible": (l, t, l + int(round(bnd.size.width)), t + int(round(bnd.size.height)))})
+    except Exception:
+        out = []
+    return out
+
+
 def virtual_screen_rect() -> tuple[int, int, int, int]:
+    screens = screens_macos()
+    if screens:
+        left = min(s["frame"][0] for s in screens)
+        top = min(s["frame"][1] for s in screens)
+        right = max(s["frame"][2] for s in screens)
+        bottom = max(s["frame"][3] for s in screens)
+        return left, top, right - left, bottom - top
     w, h = screen_size()
     return 0, 0, w, h
+
+
+def work_area_for_rect(rect: tuple[int, int, int, int] | None) -> tuple[int, int, int, int]:
+    """Visible work area of the display that contains most of ``rect`` (or the main display)."""
+    screens = screens_macos()
+    if not screens:
+        w, h = screen_size()
+        return 0, 0, w, h
+    best = screens[0]
+    if rect:
+        x, y, w, h = rect
+        def overlap(s):
+            l, t, r, b = s["frame"]
+            return max(0, min(x + w, r) - max(x, l)) * max(0, min(y + h, b) - max(y, t))
+        best = max(screens, key=overlap)
+        if overlap(best) == 0:
+            cx, cy = x + w / 2, y + h / 2
+            def dist(s):
+                l, t, r, b = s["frame"]
+                dx = max(l - cx, 0, cx - r)
+                dy = max(t - cy, 0, cy - b)
+                return dx * dx + dy * dy
+            best = min(screens, key=dist)
+    return tuple(best["visible"])  # type: ignore[return-value]
 
 
 def cursor_pos() -> tuple[int, int]:
@@ -563,3 +634,10 @@ def is_redirected_path(path: Path, *, strict: bool = False) -> bool:
     if s_abs in ("/var", "/tmp", "/etc") and str(res_p) == "/private" + s_abs:
         return False
     return True
+
+
+def forget_cached_master_key() -> None:
+    """Drop the in-process master-key cache (does not touch the Keychain item)."""
+    global _MASTER_KEY_CACHE
+    with _MASTER_KEY_LOCK:
+        _MASTER_KEY_CACHE = None

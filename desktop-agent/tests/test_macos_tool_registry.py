@@ -64,16 +64,19 @@ def _ctx():
 
 
 def _target_window():
-    """A real on-screen window that is owned by another process."""
+    """A real on-screen, external, non-minimized window owned by another process."""
     if not MACOS_READY:
         return None
     from rpa_backend import windows
+    import tools_system as ts
 
     for w in windows.list_windows(include_untitled=True):
         b = w.get("bounds") or {}
         if w.get("title") and int(b.get("width") or 0) > 200 and int(b.get("height") or 0) > 200:
             if int(w.get("pid") or 0) != os.getpid():
-                return w
+                info = ts._window_info(int(w["hwnd"]))
+                if info and not info.get("minimized") and ts._external(info):
+                    return w
     return None
 
 
@@ -750,30 +753,53 @@ class MacOSActionsRuntimeBranchTests(unittest.TestCase):
         pl = script_runtime.Player.__new__(script_runtime.Player)
         pl.stop = lambda: False
         pl.check_target = None
+        pl.expected = None
         pl.identity = (7, 4242, "notepad")
+
+        # R5-5 守卫会重新核对前台窗口与目标控件；这里提供与 identity 一致的
+        # 外部前台窗口和一个普通可用控件，原有断言保持不变。
+        class _FakeWindows:
+            def active_window(self):
+                return {"hwnd": 7, "pid": 4242}
+
+            def _window_pid(self, hwnd):
+                return 4242
+
+        from rpa_backend import macos_ax as _max
+        _fake_info = {"processId": 4242, "enabled": True, "offscreen": False,
+                      "isPassword": False, "name": "Edit", "automationId": ""}
+        _guard_patches = [
+            patch.object(script_runtime, "_trusted_app", return_value="notepad"),
+            patch.object(_max, "_resolve_element", return_value=(object(), None, {"hwnd": 7, "pid": 4242})),
+            patch.object(_max, "_ax_info", return_value=dict(_fake_info)),
+        ]
+        for _gp in _guard_patches:
+            _gp.start()
+        self.addCleanup(lambda: [_gp.stop() for _gp in _guard_patches])
+        _fw = _FakeWindows()
 
         # settext: ok + value_matched True passes
         uia = self._FakeUia({"ok": True, "value_matched": True})
         step = {"action": "settext", "target": {"path": [{"controlType": "Edit", "name": "Edit",
                                                            "automationId": ""}]}}
-        pl._mac_control(step, "hi", None, uia)
+        pl._mac_control(step, "hi", _fw, uia)
         self.assertEqual(uia.calls[0][0], "set_value")
 
         # settext value_matched False -> Refused (never silent success)
         uia2 = self._FakeUia({"ok": True, "value_matched": False})
         with self.assertRaises(script_runtime.Refused):
-            pl._mac_control(step, "hi", None, uia2)
+            pl._mac_control(step, "hi", _fw, uia2)
 
         # press -> pattern_action invoke
         uia3 = self._FakeUia({"ok": True})
-        pl._mac_control({"action": "press", "target": {}}, "", None, uia3)
+        pl._mac_control({"action": "press", "target": {}}, "", _fw, uia3)
         self.assertEqual(uia3.calls[0][0], "pattern_action")
         self.assertEqual(uia3.calls[0][1], "invoke")
 
         # press refused -> Refused
         uia4 = self._FakeUia({"ok": False})
         with self.assertRaises(script_runtime.Refused):
-            pl._mac_control({"action": "press", "target": {}}, "", None, uia4)
+            pl._mac_control({"action": "press", "target": {}}, "", _fw, uia4)
 
 
 if __name__ == "__main__":

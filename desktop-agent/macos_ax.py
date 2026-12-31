@@ -308,8 +308,34 @@ def window_info_macos(hwnd: int) -> dict[str, Any] | None:
     return None
 
 
+def _ax_focused_window_number(pid: int) -> int:
+    """CGWindowNumber of the app's focused (or main) AX window, or 0."""
+    if pid <= 0 or not _AX_AVAILABLE or AS is None:
+        return 0
+    try:
+        app_el = AS.AXUIElementCreateApplication(int(pid))
+        for attr in ("AXFocusedWindow", "AXMainWindow"):
+            win = _ax_attr(app_el, attr)
+            if win is None:
+                continue
+            num = _ax_attr(win, "AXWindowNumber")
+            try:
+                if num is not None and int(num) > 0:
+                    return int(num)
+            except Exception:
+                continue
+    except Exception:
+        return 0
+    return 0
+
+
 def foreground_window_macos() -> dict[str, Any] | None:
-    """Return the frontmost normal application window on macOS."""
+    """Return the frontmost application's focused/front window on macOS.
+
+    Prefers AXFocusedWindow / AXMainWindow (mapped via AXWindowNumber); falls
+    back to the first on-screen window of the frontmost pid in the
+    front-to-back CGWindowList. Never picks the largest window.
+    """
     if not _AX_AVAILABLE or Quartz is None:
         return None
     try:
@@ -321,11 +347,14 @@ def foreground_window_macos() -> dict[str, Any] | None:
     wins = list_windows_macos(include_minimized=False)
     if front_pid:
         cands = [w for w in wins if w["pid"] == front_pid]
-        if cands:
-            # Prefer the window with the most visible area (frontmost normal window).
-            best = max(cands, key=lambda w: (w["rect"][2] - w["rect"][0]) * (w["rect"][3] - w["rect"][1]))
-            return best
-        return None
+        if not cands:
+            return None
+        focused = _ax_focused_window_number(front_pid)
+        if focused:
+            for w in cands:
+                if int(w["hwnd"]) == focused:
+                    return w
+        return cands[0]
     return wins[0] if wins else None
 
 

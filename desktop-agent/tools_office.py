@@ -32,8 +32,6 @@ if sys.platform == "darwin":
 else:
     _FORBIDDEN_PATHS = _WIN_FORBIDDEN
 FORBIDDEN_ROOTS = tuple(os.path.normcase(os.path.abspath(p)) for p in _FORBIDDEN_PATHS)
-# Windows-only dead variable kept for compatibility with nothing; explicitly not used.
-_MAC_FORBIDDEN = ()
 
 _SHEET_BAD_CHARS = re.compile(r"[\[\]:\*\?/\\]")
 _READ_STAT_CACHE: dict[str, tuple[int, int]] = {}
@@ -238,13 +236,20 @@ def _read_sheet_via_progid(progid: str, path: str, sheet_name: str | None, max_r
             r = macos_office.sheet_read(path, sheet_name=sheet_name, max_rows=max_rows)
         except KeyError as exc:
             raise ToolError("E_SHEET_NOT_FOUND", f"未找到工作表：{sheet_name}", layer=LAYER, safe_to_fallback=True) from exc
+        # 与 Windows 相同的表头判定（_parse_table）：首行不是表头时生成 列N 并把首行当数据。
+        matrix = [list(r["columns"])] + [list(x) for x in r["rows"]] if (r["columns"] or r["rows"]) else []
+        cols, rows = _parse_table(matrix) if matrix else ([], [])
+        truncated = bool(r["truncated"])
+        if len(rows) > max_rows:
+            truncated = True
+            rows = rows[:max_rows]
         return {
             "sheet": r["sheet_name"],
-            "columns": r["columns"],
-            "rows": r["rows"],
-            "row_count": r["row_count"],
-            "column_count": len(r["columns"]),
-            "truncated": r["truncated"],
+            "columns": cols,
+            "rows": rows,
+            "row_count": len(rows),
+            "column_count": len(cols),
+            "truncated": truncated,
         }
     def body(app, session):
         wb = _open_workbook(app, session, path, True)
@@ -320,6 +325,10 @@ def _register_write_undo(ctx, path: str, existed_before: bool, written_sha: str 
                     except OSError:
                         pass
                 os.replace(tmp, p)
+                try:
+                    os.chmod(p, 0o600)
+                except OSError:
+                    pass
                 ok = os.path.isfile(p) and _sha256_file(p) == sha
                 if ok:
                     try:
@@ -403,7 +412,8 @@ def _office_sheet_read(args, ctx):
         ctx.check()
         try:
             part = _read_sheet_via_progid(progid, path, sheet, max_rows, timeout=min(60.0, max(15.0, ctx.remaining(60.0))))
-            data = {"path": path, **part, "app_used": progid}
+            used = "openpyxl" if sys.platform == "darwin" else progid
+            data = {"path": path, **part, "app_used": used}
             ctx.task_ctx and ctx.task_ctx.set_slot("last_table", {"columns": data["columns"], "rows": data["rows"], "source": path})
             if ctx.task_ctx is not None:
                 ctx.task_ctx.remember_entity("table", f"{data['row_count']}行数据",
@@ -466,6 +476,16 @@ def _verify_sheet_write(args, env, vctx):
         return {"verified": False, "detail": f"验证器异常：{type(exc).__name__}", "checks": checks}
 
 
+def _mac_commit_state(path: str, before_sha: str | None) -> bool:
+    """True if the file on disk differs from its pre-call content (or appeared)."""
+    try:
+        if not os.path.isfile(path):
+            return before_sha is not None
+        return _sha256_file(path) != before_sha
+    except Exception:
+        return True
+
+
 def _office_sheet_write(args, ctx):
     ctx.check()
     path = _check_path(args.get("path"), must_exist=False, for_write=True, suffix=".xlsx")
@@ -497,28 +517,38 @@ def _office_sheet_write(args, ctx):
 
     if sys.platform == "darwin":
         import macos_office
+        before_sha = hashlib.sha256(orig_bytes).hexdigest() if orig_bytes is not None else None
         try:
             res = macos_office.sheet_write(path, columns, [list(r) for r in norm_rows], sheet_name=sheet_name)
-        except Exception as exc:
+        except BaseException as exc:
+            changed = _mac_commit_state(path, before_sha)
+            if not isinstance(exc, Exception):
+                raise
             raise ToolError("E_SHEET_WRITE_FAILED", f"写入工作簿失败（{type(exc).__name__}）。",
-                            layer=LAYER, safe_to_fallback=True) from exc
-        sha = res["sha256"]
-        size_b = res["size_bytes"]
-        _register_write_undo(ctx, path, existed_before, sha, original_bytes=orig_bytes)
-        # output_schema 只允许 path/sheet_name/row_count/column_count/
-        # size_bytes/sha256/app_used（columns 不在其中）
-        data = {
-            "path": path,
-            "sheet_name": res["sheet_name"],
-            "row_count": len(raw_rows),
-            "column_count": len(columns),
-            "size_bytes": size_b,
-            "sha256": sha,
-            "app_used": "openpyxl",
-        }
-        if ctx.task_ctx is not None:
-            ctx.task_ctx.set_slot("last_table", {"columns": columns, "rows": [list(r) for r in norm_rows], "source": path})
-        return _ok(data)
+                            layer=LAYER, safe_to_fallback=not changed) from exc
+        # 文件字节已落盘：后续任何失败都必须标记已提交、不可回退。
+        try:
+            sha = res["sha256"]
+            size_b = res["size_bytes"]
+            _register_write_undo(ctx, path, existed_before, sha, original_bytes=orig_bytes)
+            # output_schema 只允许 path/sheet_name/row_count/column_count/
+            # size_bytes/sha256/app_used（columns 不在其中）
+            data = {
+                "path": path,
+                "sheet_name": res["sheet_name"],
+                "row_count": len(raw_rows),
+                "column_count": len(columns),
+                "size_bytes": size_b,
+                "sha256": sha,
+                "app_used": "openpyxl",
+            }
+            if ctx.task_ctx is not None:
+                ctx.task_ctx.set_slot("last_table", {"columns": columns, "rows": [list(r) for r in norm_rows], "source": path})
+            return _ok(data)
+        except Exception as exc:
+            raise ToolError("E_SHEET_WRITE_FAILED",
+                            f"工作簿已写入但收尾登记失败（{type(exc).__name__}）。",
+                            layer=LAYER, safe_to_fallback=False) from exc
 
     progid_list = _candidate_progids(args.get("app") or "auto", "sheet")
     # Windows path backup (kept identical to previous behaviour).
@@ -600,6 +630,10 @@ def _office_sheet_write(args, ctx):
                             with open(b, "rb") as src, open(tmp_u, "wb") as dst:
                                 shutil.copyfileobj(src, dst)
                             os.replace(tmp_u, p)
+                            try:
+                                os.chmod(p, 0o600)
+                            except OSError:
+                                pass
                             ok = os.path.isfile(p) and _sha256_file(p) == orig
                             if ok:
                                 try:
@@ -679,8 +713,9 @@ def _office_sheet_append(args, ctx):
         try:
             res = macos_office.sheet_append(path, [list(r) for r in norm_rows], sheet_name=args.get("sheet_name") or None)
         except Exception as exc:
+            changed = _mac_commit_state(path, orig_sha)
             raise ToolError("E_SHEET_APPEND_FAILED", f"追加工作簿失败（{type(exc).__name__}）。",
-                            layer=LAYER, safe_to_fallback=True) from exc
+                            layer=LAYER, safe_to_fallback=not changed) from exc
         # File bytes are now committed: report committed side effect and no fallback.
         try:
             # output_schema 只允许 path/added/total_rows/size_bytes/app_used
@@ -699,6 +734,10 @@ def _office_sheet_append(args, ctx):
                             except OSError:
                                 pass
                         os.replace(tmp_u, p)
+                        try:
+                            os.chmod(p, 0o600)
+                        except OSError:
+                            pass
                         ok = _sha256_file(p) == s
                         return {"ok": ok, "verified": ok}
                     except Exception as exc:  # noqa: BLE001
@@ -756,6 +795,10 @@ def _office_sheet_append(args, ctx):
                         with open(tmp_u, "wb") as dst:
                             dst.write(b)
                         os.replace(tmp_u, p)
+                        try:
+                            os.chmod(p, 0o600)
+                        except OSError:
+                            pass
                         ok = _sha256_file(p) == s
                         return {"ok": ok, "verified": ok}
                     except Exception as exc:
@@ -791,25 +834,29 @@ def _verify_sheet_append(args, env, vctx):
             if size_ok:
                 try:
                     import macos_office
-                    res = macos_office.sheet_read(path)
-                    got_rows = res.get("rows") or []
-                    last_row = int(res.get("total_rows") or 0)
-                    if not last_row:
-                        last_row = int(res.get("row_count") or 0) + 1
                     added = int(data.get("added") or 0)
                     raw_rows = args.get("rows") or []
+                    # 不用 sheet_read 的 5000 行上限，直接读末尾；并按共同宽度补齐短行。
+                    tail_res = macos_office.sheet_tail(path, args.get("sheet_name") or None, added)
+                    last_row = int(tail_res.get("last_row") or 0)
+                    got_tail = tail_res.get("tail") or []
                     if added:
                         if len(raw_rows) < added:
                             detail = "追加参数行数与回读不一致"
-                        got_tail = got_rows[max(0, len(got_rows) - added):]
+                        width = max([len(r) for r in got_tail] + [len(r) for r in raw_rows[:added]] + [1])
+
+                        def _pad(row):
+                            vals = [_norm_value(c) for c in list(row)[:width]]
+                            vals += [None] * max(0, width - len(vals))
+                            return [None if v == "" else v for v in vals]
+
                         mismatch = []
                         for i, r in enumerate(raw_rows[:added]):
                             if i >= len(got_tail):
                                 mismatch.append(i)
                                 continue
-                            got_norm = [_norm_value(c) for c in got_tail[i]]
-                            exp_norm = [_norm_value(_cell_for_write(c)) for c in r]
-                            if got_norm != exp_norm:
+                            exp_norm = _pad([_cell_for_write(c) for c in r])
+                            if _pad(got_tail[i]) != exp_norm:
                                 mismatch.append(i)
                         content_ok = (last_row == int(data.get("total_rows") or 0)
                                       and len(got_tail) == added and not mismatch)
@@ -877,8 +924,9 @@ def _office_doc_write(args, ctx):
         try:
             res = macos_office.doc_write(path, blocks)
         except Exception as exc:
+            changed = _mac_commit_state(path, orig_sha)
             raise ToolError("E_DOC_WRITE_FAILED", f"写入 Word 文档失败（{type(exc).__name__}）。",
-                            layer=LAYER, safe_to_fallback=True) from exc
+                            layer=LAYER, safe_to_fallback=not changed) from exc
         # 文件字节已落盘：后续异常必须标记为已提交且不可回退。
         try:
             # output_schema 只允许 path/block_count/char_count/size_bytes/sha256/app_used
@@ -954,6 +1002,10 @@ def _office_doc_write(args, ctx):
                             with open(tmp_u, "wb") as dst:
                                 dst.write(bb)
                             os.replace(tmp_u, p)
+                            try:
+                                os.chmod(p, 0o600)
+                            except OSError:
+                                pass
                             ok = _sha256_file(p) == s0
                             return {"ok": ok, "verified": ok}
                         except Exception as exc:

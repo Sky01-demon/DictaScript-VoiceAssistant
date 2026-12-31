@@ -60,11 +60,7 @@ def _norm_cell(v: Any) -> Any:
         if isinstance(v, float) and v.is_integer():
             return int(v)
         return v
-    if hasattr(v, "isoformat"):
-        try:
-            return v.isoformat()
-        except Exception:
-            pass
+    # 与 Windows COM 路径的 _norm_value 一致：日期/时间用 str()（空格分隔），不用 isoformat。
     return str(v)
 
 
@@ -146,7 +142,8 @@ def _atomic_save_wb(wb, path: str) -> None:
             os.chmod(path, 0o600)
         except OSError:
             pass
-    except Exception:
+    except BaseException:
+        # 包括 KeyboardInterrupt / SystemExit：不留下 .ds_xlsx_* / .ds_docx_* 临时文件。
         if os.path.exists(tmp_path):
             try:
                 os.unlink(tmp_path)
@@ -159,6 +156,7 @@ def sheet_read(path: str, sheet_name: str | None = None, max_rows: int = 5000) -
     import openpyxl
 
     wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
+    wb_formula = None
     try:
         sheets = list(wb.sheetnames)
         if sheet_name:
@@ -172,12 +170,34 @@ def sheet_read(path: str, sheet_name: str | None = None, max_rows: int = 5000) -
 
         matrix: list[list[Any]] = []
         truncated = False
+        formula_rows: list[list[Any]] | None = None
         for idx, row in enumerate(ws.iter_rows(values_only=True)):
             if idx >= max_rows + 1:
                 # 还有更多行 —— 记下截断标志，别静默丢掉数据。
                 truncated = True
                 break
             matrix.append([_norm_cell(c) for c in row])
+        # 公式单元格：没有缓存值时 data_only 读到 None。此时退回公式文本，
+        # 避免把有内容的公式格当成空格（B-10）。
+        if any(c is None for r in matrix for c in r):
+            try:
+                wb_formula = openpyxl.load_workbook(path, data_only=False, read_only=True)
+                wsf = wb_formula[chosen]
+                formula_rows = []
+                for idx, row in enumerate(wsf.iter_rows(values_only=True)):
+                    if idx >= len(matrix):
+                        break
+                    formula_rows.append(list(row))
+                for ri, row in enumerate(matrix):
+                    if ri >= len(formula_rows):
+                        break
+                    for ci, c in enumerate(row):
+                        if c is None and ci < len(formula_rows[ri]):
+                            fv = formula_rows[ri][ci]
+                            if isinstance(fv, str) and fv.startswith("="):
+                                row[ci] = fv
+            except Exception:
+                pass
         # Trim trailing completely empty rows
         while matrix and all(c is None or c == "" for c in matrix[-1]):
             matrix.pop()
@@ -206,6 +226,35 @@ def sheet_read(path: str, sheet_name: str | None = None, max_rows: int = 5000) -
             "total_rows": len(matrix),
             "truncated": truncated,
         }
+    finally:
+        wb.close()
+        if wb_formula is not None:
+            try:
+                wb_formula.close()
+            except Exception:
+                pass
+
+
+def sheet_tail(path: str, sheet_name: str | None, count: int) -> dict[str, Any]:
+    """Return the last ``count`` non-empty rows and the physical last non-empty row.
+
+    Unlike sheet_read there is no 5000-row cap, so append verification works on
+    large sheets.
+    """
+    import openpyxl
+
+    wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
+    try:
+        chosen = sheet_name if sheet_name and sheet_name in wb.sheetnames else wb.sheetnames[0]
+        ws = wb[chosen]
+        rows: list[tuple[int, list[Any]]] = []
+        for idx, row in enumerate(ws.iter_rows(values_only=True), start=1):
+            rows.append((idx, [_norm_cell(c) for c in row]))
+        while rows and all(c is None or c == "" for c in rows[-1][1]):
+            rows.pop()
+        last = rows[-1][0] if rows else 0
+        tail = [r for _i, r in rows[-max(0, int(count)):]] if count else []
+        return {"sheet_name": chosen, "last_row": last, "tail": tail}
     finally:
         wb.close()
 
@@ -255,26 +304,28 @@ def sheet_append(path: str, rows: list[list[Any]], sheet_name: str | None = None
             # 与 Windows 分支一致：追加到"第一个工作表"（Worksheets.Item(1)），
             # 而不是 wb.active —— 后者可能是任意被激活的 sheet。
             ws = wb[wb.sheetnames[0]]
-        before_rows = max(0, ws.max_row - 1)
-        # Append after the physical last non-empty row (same as Windows).
-        start_row = int(ws.max_row) + 1 if ws.max_row else 1
-        # If the sheet is entirely empty (no header), append from row 1.
-        has_any = any(
-            c is not None for row in ws.iter_rows(min_row=1, max_row=max(1, ws.max_row), values_only=True)
-            for c in row
-        )
-        if not has_any:
-            start_row = 1
+        # Append after the last non-empty row (same as Windows UsedRange semantics).
+        # ws.max_row 会把只有样式的空行也算进去，所以按单元格值找最后一行。
+        last_nonempty = 0
+        for idx, row in enumerate(ws.iter_rows(min_row=1, max_row=max(1, ws.max_row), values_only=True), start=1):
+            if any(c is not None and str(c) != "" for c in row):
+                last_nonempty = idx
+        before_rows = max(0, last_nonempty - 1)
+        start_row = last_nonempty + 1 if last_nonempty else 1
         _write_rows(ws, start_row, [[_norm_cell(c) for c in r] for r in rows])
         _atomic_save_wb(wb, path)
-        after_rows = max(0, ws.max_row - 1)
+        after_last = 0
+        for idx, row in enumerate(ws.iter_rows(min_row=1, max_row=max(1, ws.max_row), values_only=True), start=1):
+            if any(c is not None and str(c) != "" for c in row):
+                after_last = idx
+        after_rows = max(0, after_last - 1)
         return {
             "path": path,
             "sheet_name": ws.title,
             "appended_rows": len(rows),
             "before_row_count": before_rows,
             "row_count": after_rows,
-            "total_rows": int(ws.max_row or 0),
+            "total_rows": int(after_last),
             "size_bytes": os.path.getsize(path),
             "sha256": _sha256(path),
             "app_used": "macos.openpyxl",
@@ -322,7 +373,8 @@ def doc_write(path: str, blocks: list[dict[str, Any]]) -> dict[str, Any]:
             os.chmod(path, 0o600)
         except OSError:
             pass
-    except Exception:
+    except BaseException:
+        # 包括 KeyboardInterrupt / SystemExit：不留下 .ds_xlsx_* / .ds_docx_* 临时文件。
         if os.path.exists(tmp_path):
             try:
                 os.unlink(tmp_path)

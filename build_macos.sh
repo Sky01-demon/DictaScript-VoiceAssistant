@@ -42,7 +42,7 @@ echo "==> Bytecode compilation check"
 
 echo "==> Running macOS compatibility + tool registry tests"
 PYTHONPATH="$ROOT/desktop-agent:$ROOT/src-python" DICTASCRIPT_KEYCHAIN_BACKEND=memory \
-  "$VENV_PY" -m pytest desktop-agent/tests/test_macos_compat.py desktop-agent/tests/test_macos_tool_registry.py -q
+  "$VENV_PY" -m pytest desktop-agent/tests/test_macos_compat.py desktop-agent/tests/test_macos_tool_registry.py desktop-agent/tests/test_macos_review_c7994af.py -q
 
 echo "==> Verifying offline model SHA-256 hashes (all 3 files)"
 "$VENV_PY" - "$ROOT" <<'PYEOF'
@@ -129,6 +129,30 @@ for f in "$ROOT"/third-party-models/*.txt; do
   [ -f "$f" ] && cp "$f" "$LIC_DIR/"
 done
 [ -f "$ROOT/third-party-models/README.md" ] && cp "$ROOT/third-party-models/README.md" "$LIC_DIR/third-party-models-README.md"
+# 第三方 Python 发行包的许可文本（从构建用 .venv 的 dist-info 复制）
+TP_DIR="$LIC_DIR/third-party"
+mkdir -p "$TP_DIR"
+"$VENV_PY" - "$ROOT/.venv" "$TP_DIR" <<'PYEOF'
+import sys
+from importlib import metadata
+from pathlib import Path
+out = Path(sys.argv[2])
+lines = []
+for dist in sorted(metadata.distributions(), key=lambda d: (d.metadata["Name"] or "").lower()):
+    name = dist.metadata["Name"] or "unknown"
+    copied = []
+    for f in dist.files or []:
+        fn = Path(str(f)).name.upper()
+        if ".dist-info" in str(f) and (fn.startswith("LICENSE") or fn.startswith("COPYING") or fn.startswith("NOTICE")):
+            src = Path(dist.locate_file(f))
+            if src.is_file():
+                dst_dir = out / f"{name}-{dist.version}"
+                dst_dir.mkdir(parents=True, exist_ok=True)
+                (dst_dir / Path(str(f)).name).write_bytes(src.read_bytes())
+                copied.append(Path(str(f)).name)
+    lines.append(f"{name}=={dist.version}\t" + (", ".join(copied) if copied else "NO LICENSE FILE FOUND"))
+(out / "inventory.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+PYEOF
 
 echo "==> Re-signing bundle (ad-hoc)"
 /usr/bin/codesign --force --deep --sign - "$ROOT/dist/DictaScript.app"

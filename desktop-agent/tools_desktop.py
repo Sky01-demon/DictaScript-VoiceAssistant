@@ -620,28 +620,44 @@ def _verify_uia_invoke(args, env, vctx):
 
 # --------------------------------------------------------------------------- uia_set_text
 
-def _mac_readback(hwnd: int, target_name: str | None, automation_id: str | None):
-    """macOS：从 AX 树重读唯一非密码可写控件的文本（供 _verify_uia_set_text 使用）。"""
+def _mac_readback(hwnd: int, target_name: str | None, automation_id: str | None,
+                 index: int | None = None, role: str | None = None):
+    """macOS：重读写入时选中的那个控件的文本（供 _verify_uia_set_text 使用）。
+
+    使用与 macos_ax.ax_set_text 相同的匹配函数与 index 规则，因此显式
+    index>1 时核对的是第 index 个匹配控件，而不是第一个。
+    """
     try:
         import macos_ax
-        els = macos_ax.snapshot_ax_elements(hwnd, max_nodes=200, timeout=6.0)
+        matches = macos_ax._find_matching_ax(
+            hwnd, target_name=target_name, automation_id=automation_id, role=role,
+            editable_only=True, timeout=6.0,
+        )
+        if not matches:
+            matches = macos_ax._find_matching_ax(
+                hwnd, target_name=target_name, automation_id=automation_id, role=role,
+                editable_only=False, timeout=6.0,
+            )
     except Exception:
         return False, None
-    hit = None
-    for el in els:
-        if el.get("is_password"):
-            continue
-        nm = str(el.get("name") or "")
-        aid = str(el.get("automation_id") or "")
-        if target_name and nm == target_name:
-            hit = el
-            break
-        if automation_id and aid == automation_id:
-            hit = el
-            break
-    if hit is None:
+    if not matches:
         return False, None
-    val = hit.get("value")
+    if len(matches) > 1 and index is None:
+        # 写入阶段此时会返回 E_AMBIGUOUS；核对阶段同样不能猜第一个。
+        return False, None
+    idx = max(0, min(len(matches) - 1, int(index or 1) - 1))
+    hit = matches[idx]
+    if hit.get("is_password"):
+        return False, None
+    elem = hit.get("_ax_elem")
+    val = None
+    if elem is not None and getattr(macos_ax, "AS", None) is not None:
+        try:
+            val = macos_ax._ax_attr(elem, "AXValue")
+        except Exception:
+            val = None
+    if val is None:
+        val = hit.get("value")
     return (True, "" if val is None else str(val))
 
 
@@ -844,7 +860,10 @@ def _verify_uia_set_text(args, env, vctx):
         import macos_ax
         if not hwnd or not macos_ax.window_info_macos(hwnd):
             return _vr(False, "目标窗口已不存在，无法回读核对", [])
-        ok_read, val = _mac_readback(hwnd, str(args.get("target_name") or "") or None, args.get("automation_id"))
+        raw_index = args.get("index")
+        ok_read, val = _mac_readback(hwnd, str(args.get("target_name") or "") or None, args.get("automation_id"),
+                                     index=int(raw_index) if raw_index is not None else None,
+                                     role=args.get("role"))
         expected = str(args.get("text") or "")
         matched = bool(ok_read and val is not None and val == expected)
         return _vr(matched, "已从 macOS AX 控件独立重读文本并做精确比较（不回显原文）",

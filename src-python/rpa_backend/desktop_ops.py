@@ -768,7 +768,10 @@ def window_action(action: str = "maximize", title: str = "") -> dict:
                 or str(target.get('processName') or '').casefold() in ('weixin.exe', 'wechat.exe')):
             return {"success": False, "error": "窗口已变化、属于助手或需专门核验，未操作"}
         if act == "activate":
-            win.activate(hwnd)
+            act_res = win.activate(hwnd)
+            if isinstance(act_res, dict) and act_res.get("activated") is False:
+                return {"success": False, "target": target_name, "hwnd": hwnd,
+                        "error": "未能确认目标窗口已到前台"}
         elif act == "minimize":
             win.minimize(hwnd)
         elif act == "maximize":

@@ -17,16 +17,17 @@ for _p in (str(ROOT), str(SRC_PYTHON)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-import config
-import dictascript_dpapi
-import hotkeys
-import office_com
-import sapi_tts
-import single_instance
-import tools_desktop
-import tools_system
-import webui
-from tool_registry import ToolError
+if sys.platform == "darwin":
+    import config
+    import dictascript_dpapi
+    import hotkeys
+    import office_com
+    import sapi_tts
+    import single_instance
+    import tools_desktop
+    import tools_system
+    import webui
+    from tool_registry import ToolError
 
 
 @unittest.skipUnless(sys.platform == "darwin", "macOS-specific compatibility tests")

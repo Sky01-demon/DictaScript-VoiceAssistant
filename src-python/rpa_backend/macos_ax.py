@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -408,8 +409,33 @@ def _ax_identifier(el: Any) -> str:
     return str(v) if v is not None else ""
 
 
+_AX_PASSWORD_NAME_HINTS = re.compile(
+    r"(password|passwd|passcode|passphrase|secret|pin|token|密码|口令|密钥)",
+    re.IGNORECASE,
+)
+
+
 def _ax_is_password(el: Any) -> bool:
-    return _ax_subrole(el) == "AXSecureTextField"
+    """Central password-field detection (metadata only, never reads AXValue).
+
+    Same rules as desktop-agent/macos_ax.py: subrole/role containing
+    Secure/Password, or placeholder/help/description/title hints.
+    """
+    try:
+        subrole = _ax_subrole(el)
+        role = _ax_role(el)
+        if "Secure" in subrole or "Password" in subrole:
+            return True
+        if "Secure" in role or "Password" in role:
+            return True
+        for attr in ("AXPlaceholderValue", "AXHelp", "AXDescription", "AXTitle"):
+            text = _ax_attr(el, attr)
+            if isinstance(text, str) and _AX_PASSWORD_NAME_HINTS.search(text):
+                return True
+    except Exception:
+        # Detection failure must not turn a secret field into a readable one.
+        return True
+    return False
 
 
 def _ax_children(el: Any) -> list[Any]:
@@ -538,12 +564,36 @@ def _list_windows_macos(include_minimized: bool = True) -> list[dict[str, Any]]:
     return out
 
 
-def foreground_window_macos() -> dict[str, Any] | None:
-    """Return the frontmost normal application window on macOS.
+def _ax_focused_window_number(pid: int) -> int:
+    """CGWindowNumber of the app's focused (or main) AX window, or 0."""
+    if pid <= 0 or _AS is None:
+        return 0
+    try:
+        app_el = _AS.AXUIElementCreateApplication(int(pid))
+        for attr in ("AXFocusedWindow", "AXMainWindow"):
+            win = _ax_attr(app_el, attr)
+            if win is None:
+                continue
+            num = _ax_attr(win, "AXWindowNumber")
+            try:
+                if num is not None and int(num) > 0:
+                    return int(num)
+            except Exception:
+                continue
+    except Exception:
+        return 0
+    return 0
 
-    Uses the AppKit frontmost application pid (when available) and matches it
-    against the live CGWindowList (real kCGWindowNumber). Returns None when no
-    window can be reliably identified.
+
+def foreground_window_macos() -> dict[str, Any] | None:
+    """Return the frontmost application's focused/front window on macOS.
+
+    1. Ask the frontmost app for AXFocusedWindow / AXMainWindow and map it to
+       its CGWindowNumber (exact window identity).
+    2. Otherwise take the first on-screen layer-0 CGWindow owned by the
+       frontmost pid; CGWindowListCopyWindowInfo is ordered front-to-back.
+    Never picks "the largest window". Returns None when no window can be
+    reliably identified.
     """
     if not IS_MACOS or _Quartz is None:
         return None
@@ -559,7 +609,12 @@ def foreground_window_macos() -> dict[str, Any] | None:
         cands = [w for w in wins if int(w.get("pid") or 0) == front_pid]
         if not cands:
             return None
-        return max(cands, key=lambda w: (w["rect"][2] - w["rect"][0]) * (w["rect"][3] - w["rect"][1]))
+        focused = _ax_focused_window_number(front_pid)
+        if focused:
+            for w in cands:
+                if int(w.get("hwnd") or 0) == focused:
+                    return w
+        return cands[0]
     return wins[0] if wins else None
 
 
@@ -799,6 +854,27 @@ def _activate_app(pid: int) -> None:
     )
 
 
+def _activate_target_window(win_info: dict[str, Any], pid: int) -> None:
+    """Activate the element's own window and verify it is really in front.
+
+    Uses windows.activate (app activation + AXRaise of the exact window) and
+    honours ``activated: False`` by raising, so callers never continue acting
+    on a window that is not in front. Falls back to app-level activation only
+    when the window number is unknown.
+    """
+    hwnd = int((win_info or {}).get("hwnd") or 0)
+    if hwnd <= 0:
+        _activate_app(int(pid))
+        return
+    from . import windows as win_mod
+    try:
+        res = win_mod.activate(hwnd)
+    except Exception as exc:  # noqa: BLE001
+        raise MacAXError("activate_failed", f"激活目标窗口失败（{type(exc).__name__}）") from exc
+    if isinstance(res, dict) and res.get("activated") is False:
+        raise MacAXError("not_frontmost", "未能确认目标窗口已到前台，已停止控件操作")
+
+
 # ---------- 与 rpa_backend.uia 对齐的公开接口 ----------
 def focused() -> dict[str, Any]:
     require_accessibility_trusted("获取当前焦点控件")
@@ -932,7 +1008,7 @@ def click(
         return {"ok": True, "method": "mouse", "x": int(x), "y": int(y), "controlType": ""}
     el, _, win_info = _resolve_element(description or {})
     if activate:
-        _activate_app(int(win_info.get("pid") or _ax_pid(el)))
+        _activate_target_window(win_info, int(win_info.get("pid") or _ax_pid(el)))
     ctype = _ax_control_type(el)
     bounds = _ax_bounds(el)
     cx = bounds["x"] + bounds["width"] // 2
@@ -962,7 +1038,7 @@ def set_value(
     require_accessibility_trusted("macOS 控件文本写入")
     el, _, win_info = _resolve_element(description or {})
     if activate:
-        _activate_app(int(win_info.get("pid") or _ax_pid(el)))
+        _activate_target_window(win_info, int(win_info.get("pid") or _ax_pid(el)))
     val_str = str(text or "")
     is_pwd = _ax_is_password(el)
 
@@ -970,9 +1046,10 @@ def set_value(
         err = _AS.AXUIElementSetAttributeValue(el, "AXValue", val_str)
         if err == 0:
             rb = "" if is_pwd else str(_ax_attr(el, "AXValue", "") or "")
-            matched = bool(is_pwd or (not clear and rb == val_str) or rb.rstrip("\r") == val_str.rstrip("\r\n"))
+            # 密码框无法回读：不能声称 value_matched。
+            matched = (not is_pwd) and bool((not clear and rb == val_str) or rb.rstrip("\r") == val_str.rstrip("\r\n"))
             return {"ok": True, "method": "value", "readback": rb,
-                    "value_matched": bool(matched)}
+                    "value_matched": bool(matched), "is_password": bool(is_pwd)}
         if mode == "value":
             raise MacAXError("action_failed", f"设置 AXValue 失败（err={err}）")
 
@@ -991,7 +1068,7 @@ def set_value(
         except Exception:
             target_hwnd = 0
     if activate:
-        _activate_app(target_pid)
+        _activate_target_window({"hwnd": target_hwnd}, target_pid)
     if target_hwnd <= 0:
         raise MacAXError("element_offscreen", "无法确认目标窗口，拒绝盲发键盘输入")
     front_ok = False
@@ -1014,8 +1091,9 @@ def set_value(
         cg_press_vk(0x08)        # Backspace
     cg_type_text(val_str)
     rb = "" if is_pwd else str(_ax_attr(el, "AXValue", "") or "")
-    matched = bool(is_pwd or rb.rstrip("\r") == val_str.rstrip("\r\n"))
-    return {"ok": True, "method": "keys", "readback": rb, "value_matched": matched}
+    matched = (not is_pwd) and rb.rstrip("\r") == val_str.rstrip("\r\n")
+    return {"ok": True, "method": "keys", "readback": rb, "value_matched": bool(matched),
+            "is_password": bool(is_pwd)}
 
 
 def get_text(description: dict[str, Any], mode: str = "auto", max_length: int = 20000) -> dict[str, Any]:
@@ -1050,7 +1128,7 @@ def focus(description: dict[str, Any], activate: bool = True) -> dict[str, Any]:
     require_accessibility_trusted("macOS 控件聚焦")
     el, _, win_info = _resolve_element(description or {})
     if activate:
-        _activate_app(int(win_info.get("pid") or _ax_pid(el)))
+        _activate_target_window(win_info, int(win_info.get("pid") or _ax_pid(el)))
     err = _AS.AXUIElementSetAttributeValue(el, "AXFocused", True)
     return {"ok": err == 0}
 
@@ -1121,7 +1199,7 @@ def pattern_action(description: dict[str, Any], action: str, activate: bool = Tr
     require_accessibility_trusted("macOS 控件模式动作")
     el, _, win_info = _resolve_element(description or {})
     if activate:
-        _activate_app(int(win_info.get("pid") or _ax_pid(el)))
+        _activate_target_window(win_info, int(win_info.get("pid") or _ax_pid(el)))
     act = str(action or "").lower()
     if act in ("invoke", "press", "select"):
         err = _AS.AXUIElementPerformAction(el, "AXPress")

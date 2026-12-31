@@ -912,21 +912,21 @@ def _window_arrange(args, ctx):
         old = _rect_of(hwnd)
         if old is not None:
             originals[hwnd] = list(old)
-    if sys.platform == 'darwin':
-        try:
-            import macos_ax
-            res = macos_ax.ax_move_resize_window(int(hwnd), int(rect[0]), int(rect[1]),
-                                                 int(rect[2] - rect[0]), int(rect[3] - rect[1]))
-            ok = bool(res.get("success"))
-        except Exception:
-            ok = False
-    else:
-        ok = bool(_u32.SetWindowPos(hwnd, None, rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1], _MOVE_FLAGS))
-    if ok:
-        moved.append(hwnd)
-    else:
-        return {"ok": False, "error_code": "E_ARRANGE_FAILED", "error": f"移动窗口句柄 {hwnd} 失败。",
-                "side_effect_committed": bool(moved), "safe_to_fallback": False, "layer": "native_api"}
+        if sys.platform == 'darwin':
+            try:
+                import macos_ax
+                res = macos_ax.ax_move_resize_window(int(hwnd), int(rect[0]), int(rect[1]),
+                                                     int(rect[2] - rect[0]), int(rect[3] - rect[1]))
+                ok = bool(res.get("success"))
+            except Exception:
+                ok = False
+        else:
+            ok = bool(_u32.SetWindowPos(hwnd, None, rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1], _MOVE_FLAGS))
+        if ok:
+            moved.append(hwnd)
+        else:
+            return {"ok": False, "error_code": "E_ARRANGE_FAILED", "error": f"移动窗口句柄 {hwnd} 失败。",
+                    "side_effect_committed": bool(moved), "safe_to_fallback": False, "layer": "native_api"}
 
     if ctx.task_ctx is not None and originals:
         snapshot = {int(h): tuple(r) for h, r in originals.items()}
@@ -1068,9 +1068,16 @@ def _image_diff(args, ctx):
 
 
 _MAC_FORBIDDEN_EXTS = {
-    ".command", ".terminal", ".sh", ".zsh", ".bash", ".scpt", ".applescript",
-    ".workflow", ".dmg", ".pkg", ".mpkg", ".install", ".rtf",  # rtf 可含链接
+    ".command", ".terminal", ".sh", ".zsh", ".bash", ".csh", ".ksh", ".scpt", ".applescript",
+    ".scptd", ".workflow", ".action", ".dmg", ".pkg", ".mpkg", ".install", ".rtf",  # rtf 可含链接
+    # 脚本 / 可执行内容：交给默认程序可能直接执行
+    ".py", ".pyw", ".pyc", ".pyz", ".jar", ".pl", ".rb", ".php", ".js", ".mjs", ".lua",
+    ".exe", ".com", ".bat", ".cmd", ".msi", ".bin", ".run", ".tool", ".inetloc", ".fileloc",
+    ".webloc", ".prefpane", ".osax", ".plugin", ".kext", ".appex", ".saver", ".qlgenerator",
+    # 含宏的 Office 文档
+    ".xlsm", ".xltm", ".xlam", ".xlsb", ".docm", ".dotm", ".pptm", ".potm", ".ppam", ".sldm",
 }
+_MAC_SCRIPT_SHEBANGS = (b"#!",)
 # 注意：Terminal.app 已从白名单移除（可执行任意命令）。
 _MAC_ALLOWED_APPS = {
     "/System/Applications/Calculator.app",
@@ -1082,6 +1089,8 @@ _MAC_ALLOWED_APPS = {
     "/Applications/Safari.app",
     "/Applications/WeChat.app",
     "/Applications/Sublime Text.app",
+    # charmap 在 macOS 上映射到无害的字形查看器 Font Book（actions.MAC_OPEN_APPS）
+    "/System/Applications/Font Book.app",
 }
 _MAC_ALLOWED_APPS_RAW = {p.lower() for p in _MAC_ALLOWED_APPS}
 
@@ -1092,8 +1101,44 @@ def _mac_in_app_bundle(path: str) -> bool:
     return low.endswith(".app") or ".app/" in low
 
 
+def _mac_forbidden_ext(path: str) -> bool:
+    base = os.path.basename(str(path).rstrip("/")).lower().rstrip()
+    # 去掉结尾的 "/."、"/.." 之类残留
+    while base in (".", ".."):
+        base = ""
+    _stem, ext = os.path.splitext(base)
+    return ext in _MAC_FORBIDDEN_EXTS
+
+
+def _mac_file_is_executable_content(path: str) -> bool:
+    """普通文件若带可执行位、Mach-O/脚本魔数，视为可执行内容。"""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return True
+    if not os.path.isfile(path):
+        return False
+    if st.st_mode & 0o111:
+        return True
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4)
+    except OSError:
+        return True
+    if head.startswith(b"#!"):
+        return True
+    if head in (b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe",
+                b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"):
+        return True
+    return False
+
+
 def _mac_open_target_policy(target: str, ctx) -> tuple[str, str]:
-    """macOS 打开目标的白名单策略。返回 (kind, resolved)。"""
+    """macOS 打开目标的白名单策略。返回 (kind, resolved)。
+
+    先 realpath，再同时校验原始路径与解析后的真实路径：符号链接、结尾的
+    "/" 或 "/." 都不能绕过扩展名/可执行检查。
+    """
     raw = target.strip().strip('"')
     if "://" in raw:
         parsed = urllib.parse.urlparse(raw)
@@ -1102,10 +1147,12 @@ def _mac_open_target_policy(target: str, ctx) -> tuple[str, str]:
         if parsed.username or parsed.password:
             raise ToolError("E_OPEN_POLICY", "网址不能携带用户名或密码。", safe_to_fallback=False)
         return ("url", raw)
-    base = os.path.basename(raw).lower()
-    stem, ext = os.path.splitext(base)
-    if ext in _MAC_FORBIDDEN_EXTS:
-        raise ToolError("E_OPEN_FORBIDDEN", "禁止通过通用打开工具执行脚本或安装包。", safe_to_fallback=False)
+    # Resolve symlinks and normalise before any extension / whitelist checks.
+    expanded = os.path.expanduser(raw)
+    real = os.path.realpath(expanded)
+    real_low = real.lower()
+    if _mac_forbidden_ext(raw) or _mac_forbidden_ext(expanded) or _mac_forbidden_ext(real):
+        raise ToolError("E_OPEN_FORBIDDEN", "禁止通过通用打开工具执行脚本、可执行内容或安装包。", safe_to_fallback=False)
     # 白名单应用（按 .app 全路径或白名单键名）
     import actions as _actions
     key = raw
@@ -1114,11 +1161,8 @@ def _mac_open_target_policy(target: str, ctx) -> tuple[str, str]:
         if _mac_in_app_bundle(str(resolved)) and str(resolved).lower() not in _MAC_ALLOWED_APPS_RAW:
             raise ToolError("E_OPEN_POLICY", "只能打开白名单内的应用。", safe_to_fallback=False)
         return ("app", resolved)
-    # Resolve symlinks and normalise case-insensitively before whitelist checks.
-    real = os.path.realpath(os.path.expanduser(raw))
-    real_low = real.lower()
     for allowed in _MAC_ALLOWED_APPS:
-        if real_low == allowed.lower() or os.path.abspath(raw).lower() == allowed.lower():
+        if real_low == allowed.lower() or os.path.abspath(expanded).lower().rstrip("/") == allowed.lower():
             return ("app", allowed)
     # Any .app bundle (including .APP, symlinks resolving to .app, or binaries
     # inside .app/Contents/MacOS/...) is refused unless explicitly whitelisted.
@@ -1129,7 +1173,59 @@ def _mac_open_target_policy(target: str, ctx) -> tuple[str, str]:
     full = real
     if not os.path.exists(full):
         raise ToolError("E_OPEN_NOT_FOUND", "本地文件或目录不存在，且不是白名单应用。", safe_to_fallback=False)
+    if os.path.isdir(full):
+        return ("file", full)
+    if _mac_file_is_executable_content(full) or (os.path.lexists(expanded) and not os.path.islink(expanded)
+                                                 and _mac_file_is_executable_content(expanded)):
+        raise ToolError("E_OPEN_FORBIDDEN", "目标是可执行文件或脚本，拒绝打开。", safe_to_fallback=False)
     return ("file", full)
+
+
+def _mac_expected_owner_names(kind: str, resolved: str) -> set[str] | None:
+    """打开目标应当由哪个应用显示窗口。返回小写名称集合；无法判断时返回 None。"""
+    def stem(pth: str) -> str:
+        return os.path.splitext(os.path.basename(str(pth).rstrip("/")))[0].lower()
+    try:
+        if kind == "app":
+            names = {stem(resolved)}
+            try:
+                from Foundation import NSBundle  # type: ignore
+                b = NSBundle.bundleWithPath_(str(resolved))
+                info = b.infoDictionary() if b is not None else None
+                if info:
+                    for k in ("CFBundleDisplayName", "CFBundleName", "CFBundleExecutable"):
+                        v = info.get(k)
+                        if v:
+                            names.add(str(v).lower())
+            except Exception:
+                pass
+            return names
+        from AppKit import NSWorkspace  # type: ignore
+        from Foundation import NSURL  # type: ignore
+        ws = NSWorkspace.sharedWorkspace()
+        if kind == "url":
+            url = NSURL.URLWithString_(str(resolved))
+        else:
+            url = NSURL.fileURLWithPath_(str(resolved))
+        app_url = ws.URLForApplicationToOpenURL_(url) if url is not None else None
+        if app_url is None:
+            return None
+        path = str(app_url.path())
+        names = {stem(path)}
+        try:
+            from Foundation import NSBundle  # type: ignore
+            b = NSBundle.bundleWithPath_(path)
+            info = b.infoDictionary() if b is not None else None
+            if info:
+                for k in ("CFBundleDisplayName", "CFBundleName", "CFBundleExecutable"):
+                    v = info.get(k)
+                    if v:
+                        names.add(str(v).lower())
+        except Exception:
+            pass
+        return names
+    except Exception:
+        return None
 
 
 def _app_open(args, ctx):
@@ -1149,6 +1245,7 @@ def _app_open(args, ctx):
         ctx.check()
         wait_ms = int(args.get("wait_window_ms", 4000))
         before_hwnds = {w["hwnd"] for w in _top_windows()}
+        expected_owners = _mac_expected_owner_names(kind, str(resolved))
         try:
             if kind == "url":
                 ok = macos_platform.open_target(resolved)
@@ -1167,9 +1264,17 @@ def _app_open(args, ctx):
             ctx.check()
             for w in _top_windows():
                 h = int(w.get("hwnd") or 0)
-                if h and h not in before_hwnds and str(w.get("title") or "").strip():
-                    hwnd = h
-                    break
+                if not (h and h not in before_hwnds and str(w.get("title") or "").strip()):
+                    continue
+                # 只把属于被打开应用的新窗口算作成功证据（R5-7）。
+                if expected_owners is not None:
+                    owner = str(w.get("process") or "").strip().lower()
+                    if owner not in expected_owners:
+                        continue
+                elif kind == "app":
+                    continue
+                hwnd = h
+                break
             if hwnd is None:
                 time.sleep(0.05)
         pid = _pid_of(hwnd) if hwnd else None

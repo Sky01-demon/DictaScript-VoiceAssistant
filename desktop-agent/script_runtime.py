@@ -15,6 +15,8 @@ import time
 import unicodedata
 from pathlib import Path
 
+import host_window
+
 
 PLAN_SCHEMA = "dictascript.plan/1"
 MAX_STEPS = 200
@@ -379,7 +381,9 @@ def _launch(step, stop, windows):
         hits = [w for w in windows.list_windows() if w.get("pid") and w.get("processName", "").lower() in
                 {p.name.lower() for p in paths} and _image(w["pid"]) in paths]
         require(len(hits) == 1 and not stop(), "未找到唯一可切换的应用窗口。")
-        windows.activate(hits[0]["hwnd"])
+        act_res = windows.activate(hits[0]["hwnd"])
+        if sys.platform == "darwin" and isinstance(act_res, dict) and act_res.get("activated") is False:
+            raise Refused("未能确认目标窗口已到前台，已停止。")
     else:
         if step["action"] == "open":
             # A still-foreground editor from before CreateProcess is not a
@@ -432,7 +436,37 @@ class Player:
         kind = step["action"]
         require(not self.stop() and time.monotonic() < deadline, "已停止或控件验证超时。")
         hwnd, pid, app = self.identity
-        desc = {"window": {"hwnd": hwnd, "pid": pid}, "path": target.get("path") or [], "strict": True}
+        # 与 Windows 回放一致的守卫：前台窗口必须仍是本次回放锁定的外部窗口，
+        # 不能是助手自身；并重新核对前台身份与目标控件。
+        require(windows is not None and hasattr(windows, "active_window"),
+                "无法核实前台窗口，已停止。")
+        self.foreground(windows, target if isinstance(target, dict) and "app" in target else None)
+        cur_hwnd, cur_pid, _cur_app = self.identity
+        require(int(cur_hwnd) == int(hwnd) and int(cur_pid) == int(pid), "前台窗口已变化，已停止。")
+        live_pid = getattr(windows, "_window_pid", None)
+        window = {"hwnd": int(hwnd), "pid": int(pid)}
+        try:
+            external_ok = bool(host_window.external(window, live_pid if callable(live_pid) else None))
+        except Exception:
+            external_ok = False
+        require(external_ok and not host_window.is_self(int(pid), int(hwnd)),
+                "目标窗口已变化或属于助手，已停止。")
+        desc = {"window": window, "path": target.get("path") or [], "strict": True}
+        try:
+            from rpa_backend import macos_ax as _max
+            el, _root, _wi = _max._resolve_element(desc)
+            info = _max._ax_info(el, with_patterns=False, hwnd=int(hwnd))
+        except Exception:
+            raise Refused("无法核实目标控件，已停止。")
+        el_pid = int(info.get("processId") or 0)
+        require(el_pid == int(pid) and not host_window.is_self(el_pid, int(hwnd)),
+                "目标控件不属于当前前台窗口或属于助手，已停止。")
+        require(bool(info.get("enabled", True)) and not info.get("offscreen"), "控件不可用或为密码框。")
+        if kind in ("type", "settext"):
+            require(not info.get("isPassword"), "控件不可用或为密码框。")
+        if self.check_target:
+            self.check_target(step, str(info.get("name") or ""), str(info.get("automationId") or ""))
+        require(not self.stop() and time.monotonic() < deadline, "已停止或控件验证超时。")
         if kind in ("type", "settext"):
             require(app in EDITORS, "仅支持在已核实的编辑器输入。")
             res = uia.set_value(desc, text, activate=False)
