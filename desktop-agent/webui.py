@@ -2356,7 +2356,8 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                 res = self.agent.run_agent(text, auto_confirm=False)
             else:
                 res = self.agent.run(text, auto_confirm=False, dry_run=False)
-        except Exception:
+        except Exception as exc:
+            _error_log(f"submission failed: {type(exc).__name__}: {str(exc)[:300]}")
             res = {"ok": False, "error_code": "E_INTERNAL", "error": "本机助手处理失败，未自动重试。",
                    "route": "vision", "say": ""}
         private = 'credential' in ((res.get('gate') or {}).get('categories') or ())
@@ -3194,6 +3195,8 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
                         or self.state.get("voice_busy"))
             if busy and cur != "continuous":
                 return {"ok": False, "error": "请先停止当前操作，再切换模式"}
+            if mode == "task" and (self.state.get("busy") or self.state.get("voice_busy")):
+                return {"ok": False, "error": "请先等当前指令/录音结束再切换到长任务"}
         if mode == "continuous":
             if cur == "continuous":
                 return self.set_continuous(False)
@@ -3205,11 +3208,6 @@ class DesktopWebApi(FlowBridgeMixin, AssistantBridge, AgentBridgeMixin):
             return self.set_continuous(True)
         if cur == "continuous":
             self.set_continuous(False)
-            with self.lock:
-                busy = bool(self.state.get("busy") or self.state.get("voice_recording")
-                            or self.state.get("voice_busy"))
-        if mode == "task" and busy:
-            return {"ok": False, "error": "请先等当前指令/录音结束再切换到长任务"}
         with self.lock:
             self.state["mode"] = mode
             self.state["status"] = ("单次指令模式 · 说一次做一次" if mode == "single" else
