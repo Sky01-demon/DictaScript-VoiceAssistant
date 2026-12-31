@@ -25,9 +25,10 @@ _FLOAT_RE = re.compile(r"^-?\d+\.\d+$")
 def _to_num(v):
     if isinstance(v, bool):
         return None
-    if isinstance(v, (int, float)):
-        f = float(v)
-        return f if math.isfinite(f) else None
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float):
+        return v if math.isfinite(v) else None
     if isinstance(v, str):
         s = v.strip()
         if not s:
@@ -119,7 +120,7 @@ def _match_condition(val, cond: dict) -> bool:
     target = cond.get("value")
     if op == "eq":
         if isinstance(val, (int, float)) and not isinstance(val, bool) and isinstance(target, (int, float)) and not isinstance(target, bool):
-            return float(val) == float(target)
+            return val == target
         return val == target or (isinstance(val, str) and isinstance(target, str) and val == target)
     if op == "ne":
         return not _match_condition(val, {"op": "eq", "value": target})
@@ -367,7 +368,12 @@ def _compute_aggregate(columns: list[str], rows: list[list], group_by: list[str]
                 for r in grp:
                     v = _to_num(r[idx])
                     if v is not None:
-                        vals.append(v)
+                        try:
+                            fv = float(v)
+                        except OverflowError:
+                            continue
+                        if math.isfinite(fv):
+                            vals.append(fv)
                 if not vals:
                     out_row.append(None)
                 elif op == "sum":
@@ -409,8 +415,16 @@ def _rows_equal(a: list, b: list) -> bool:
             if x is not None or y is not None:
                 return False
         elif isinstance(x, (int, float)) and not isinstance(x, bool) and isinstance(y, (int, float)) and not isinstance(y, bool):
-            if abs(float(x) - float(y)) > 1e-6:
-                return False
+            if isinstance(x, int) and isinstance(y, int):
+                if x != y:
+                    return False
+            else:
+                try:
+                    if abs(float(x) - float(y)) > 1e-6:
+                        return False
+                except OverflowError:
+                    if x != y:
+                        return False
         elif x != y:
             return False
     return True
@@ -451,7 +465,7 @@ def _fn_to_csv(args, ctx):
             table = {"columns": cols, "rows": rows}
         columns = table["columns"]
         if args.get("columns") and args.get("input") is not None:
-            keep = [columns.index(c) for c in args["columns"] if c in columns]
+            keep = [_col_index(columns, c) for c in args["columns"]]
             out_cols = [columns[i] for i in keep]
             out_rows = [[r[i] for i in keep] for r in table["rows"]]
         else:
@@ -514,7 +528,10 @@ def _verify_to_csv(args, env, vctx):
     src = args.get('input') or args
     cols = [str(c) for c in src['columns']]
     selected = args.get('columns') if args.get('input') else None
-    indices = [cols.index(c) for c in selected if c in cols] if selected else list(range(len(cols)))
+    try:
+        indices = [_col_index(cols, c) for c in selected] if selected else list(range(len(cols)))
+    except ToolError as exc:
+        return {"verified": False, "detail": f"导出列校验失败：{exc.message}", "checks": []}
     with open(p, "r", encoding="utf-8-sig", newline="") as f:
         reader = csv.reader(f)
         content_ok = (len(indices) == data['column_count'] and len(src['rows']) == data['row_count']
