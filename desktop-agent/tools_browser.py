@@ -656,8 +656,11 @@ def _close_fn(args: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
                 pass
         own_exited = (proc is None) or (proc.poll() is not None and not _pid_exists(root_pid))
         _MANAGER._hard_cleanup()
-        _MANAGER.proc = None
-        _MANAGER.profile_dir = None
+        if own_exited:
+            _MANAGER.proc = None
+            _MANAGER.profile_dir = None
+        else:
+            _MANAGER.port = port
         cleaned = False
         if pdir and os.path.isdir(pdir):
             for i in range(8):
