@@ -327,6 +327,50 @@ try {
     assert.ok(await el('reviewDiscard').isVisible());
     assert.equal(await el('cmdInput').inputValue(), '正常静音结束');
   });
+  await test('discard keeps latest draft edits separate from recognized-text edits', async () => {
+    // No draft: editing recognized text must not become a restored draft.
+    await el('cmdInput').fill('');
+    await set({phase:'review', voice_review:true, voice_generation:30, busy:false, plan:null,
+      voice_transcript:'无草稿识别'});
+    assert.equal(await el('cmdInput').inputValue(), '无草稿识别');
+    await el('cmdInput').fill('无草稿识别（改）');
+    await el('reviewDiscard').click();
+    await page.waitForFunction(() => !window.testState.voice_review);
+    assert.equal(await el('cmdInput').inputValue(), '');
+
+    // Existing draft, unchanged: discard restores it.
+    await el('cmdInput').fill('整理报告');
+    await set({phase:'review', voice_review:true, voice_generation:31, busy:false, plan:null,
+      voice_transcript:'识别一'});
+    assert.equal(await el('cmdInput').inputValue(), '整理报告');
+    await el('reviewDiscard').click();
+    await page.waitForFunction(() => !window.testState.voice_review);
+    assert.equal(await el('cmdInput').inputValue(), '整理报告');
+
+    // Existing draft edited during review: discard restores the latest edit.
+    await el('cmdInput').fill('整理报告');
+    await set({phase:'review', voice_review:true, voice_generation:32, busy:false, plan:null,
+      voice_transcript:'识别二'});
+    await el('cmdInput').fill('整理报告，仅限本周');
+    assert.ok(await el('sendBtn').isDisabled(), '审阅期间原草稿编辑不得绕过确认直接发送');
+    await el('reviewDiscard').click();
+    await page.waitForFunction(() => !window.testState.voice_review);
+    assert.equal(await el('cmdInput').inputValue(), '整理报告，仅限本周');
+
+    // Latest draft is frozen once the user switches to recognized text; edits
+    // to recognized text are review-only and discard still restores the draft.
+    await el('cmdInput').fill('整理报告');
+    await set({phase:'review', voice_review:true, voice_generation:33, busy:false, plan:null,
+      voice_transcript:'识别三'});
+    await el('cmdInput').fill('整理报告，仅限本周');
+    await el('voiceEditBtn').click();
+    assert.equal(await el('cmdInput').inputValue(), '识别三');
+    await el('cmdInput').fill('识别三（修改）');
+    await el('reviewDiscard').click();
+    await page.waitForFunction(() => !window.testState.voice_review);
+    assert.equal(await el('cmdInput').inputValue(), '整理报告，仅限本周');
+    assert.deepEqual(await page.evaluate(() => window.testCalls.filter(c => ['submit','send_review'].includes(c[0]))), []);
+  });
   await test('confirm supersedes settings and mini, no duplicate decision', async () => {
     await el('settingsBtn').click();
     await set({phase:'confirm',busy:true,plan:{descriptions:Array(8).fill('很长的操作说明'.repeat(30)), gate:{categories:['delete']}}});
