@@ -73,7 +73,7 @@ class InstallerVersionConsistencyTests(unittest.TestCase):
             self.assertNotRegex(text, r'(?i)(?:Assembly(?:File|Informational)?Version|Version)\s*=\s*"\d', name)
             self.assertNotRegex(text, r'(?i)AssemblyVersion\("\d', name)
         script = SCRIPT.read_text(encoding="utf-8")
-        self.assertNotIn('default="1.0.5"', script)
+        self.assertNotRegex(script, r'default="\d+\.\d+\.\d+"')
         self.assertIn("version_source(version)", script)
         self.assertGreaterEqual(script.count("str(version_file)"), 2)
 
