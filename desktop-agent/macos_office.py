@@ -1,0 +1,284 @@
+# -*- coding: utf-8 -*-
+"""macOS native Office document engine (openpyxl + python-docx + textutil/AppleScript).
+
+Replaces Windows COM (Excel.Application / Word.Application) on macOS without
+requiring Microsoft Office to be running, while preserving identical schemas,
+atomic writes, and independent readback verification.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+
+
+def has_openpyxl() -> bool:
+    try:
+        import openpyxl  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def has_python_docx() -> bool:
+    try:
+        import docx  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def installed_macos_office_apps() -> dict[str, bool]:
+    return {
+        "microsoft_excel": Path("/Applications/Microsoft Excel.app").is_dir(),
+        "microsoft_word": Path("/Applications/Microsoft Word.app").is_dir(),
+        "libreoffice": Path("/Applications/LibreOffice.app").is_dir() or bool(shutil.which("soffice")),
+        "numbers": Path("/Applications/Numbers.app").is_dir(),
+        "pages": Path("/Applications/Pages.app").is_dir(),
+        "textutil": Path("/usr/bin/textutil").is_file(),
+    }
+
+
+def _sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _norm_cell(v: Any) -> Any:
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        if isinstance(v, float) and v.is_integer():
+            return int(v)
+        return v
+    if hasattr(v, "isoformat"):
+        try:
+            return v.isoformat()
+        except Exception:
+            pass
+    return str(v)
+
+
+def sheet_read(path: str, sheet_name: str | None = None, max_rows: int = 5000) -> dict[str, Any]:
+    import openpyxl
+
+    wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
+    try:
+        sheets = list(wb.sheetnames)
+        if sheet_name:
+            if sheet_name not in sheets:
+                raise KeyError(f"Sheet not found: {sheet_name}")
+            ws = wb[sheet_name]
+            chosen = sheet_name
+        else:
+            chosen = sheets[0]
+            ws = wb[chosen]
+
+        matrix: list[list[Any]] = []
+        for idx, row in enumerate(ws.iter_rows(values_only=True)):
+            if idx >= max_rows + 1:
+                break
+            matrix.append([_norm_cell(c) for c in row])
+        # Trim trailing completely empty rows
+        while matrix and all(c is None or c == "" for c in matrix[-1]):
+            matrix.pop()
+        if not matrix:
+            return {
+                "sheet_name": chosen,
+                "sheets": sheets,
+                "columns": [],
+                "rows": [],
+                "row_count": 0,
+                "truncated": False,
+            }
+        columns = [str(c) if c is not None else "" for c in matrix[0]]
+        data_rows = matrix[1:]
+        truncated = len(data_rows) > max_rows
+        if truncated:
+            data_rows = data_rows[:max_rows]
+        return {
+            "sheet_name": chosen,
+            "sheets": sheets,
+            "columns": columns,
+            "rows": data_rows,
+            "row_count": len(data_rows),
+            "truncated": truncated,
+        }
+    finally:
+        wb.close()
+
+
+def sheet_write(path: str, columns: list[Any], rows: list[list[Any]], sheet_name: str = "数据") -> dict[str, Any]:
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = sheet_name[:31] or "数据"
+    ws.append([_norm_cell(c) for c in columns])
+    col_n = len(columns)
+    for r in rows:
+        padded = list(r)[:col_n] + [None] * max(0, col_n - len(r))
+        ws.append([_norm_cell(c) for c in padded])
+
+    parent = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".ds_xlsx_", suffix=".xlsx", dir=parent)
+    os.close(fd)
+    try:
+        wb.save(tmp_path)
+        os.replace(tmp_path, path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
+    finally:
+        wb.close()
+
+    return {
+        "path": path,
+        "sheet_name": ws.title,
+        "columns": [str(c) for c in columns],
+        "row_count": len(rows),
+        "size_bytes": os.path.getsize(path),
+        "sha256": _sha256(path),
+        "app_used": "macos.openpyxl",
+    }
+
+
+def sheet_append(path: str, rows: list[list[Any]], sheet_name: str | None = None) -> dict[str, Any]:
+    import openpyxl
+
+    wb = openpyxl.load_workbook(path)
+    try:
+        if sheet_name:
+            if sheet_name not in wb.sheetnames:
+                raise KeyError(f"Sheet not found: {sheet_name}")
+            ws = wb[sheet_name]
+        else:
+            ws = wb.active
+        before_rows = max(0, ws.max_row - 1)
+        for r in rows:
+            ws.append([_norm_cell(c) for c in r])
+        parent = os.path.dirname(os.path.abspath(path)) or "."
+        fd, tmp_path = tempfile.mkstemp(prefix=".ds_xlsx_", suffix=".xlsx", dir=parent)
+        os.close(fd)
+        try:
+            wb.save(tmp_path)
+            os.replace(tmp_path, path)
+        except Exception:
+            if os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            raise
+        after_rows = max(0, ws.max_row - 1)
+        return {
+            "path": path,
+            "sheet_name": ws.title,
+            "appended_rows": len(rows),
+            "before_row_count": before_rows,
+            "row_count": after_rows,
+            "size_bytes": os.path.getsize(path),
+            "sha256": _sha256(path),
+            "app_used": "macos.openpyxl",
+        }
+    finally:
+        wb.close()
+
+
+def doc_write(path: str, blocks: list[dict[str, Any]]) -> dict[str, Any]:
+    import docx
+
+    doc = docx.Document()
+    para_count = 0
+    for b in blocks:
+        btype = str(b.get("type") or "paragraph").lower()
+        txt = str(b.get("text") or "")
+        if btype == "heading":
+            level = max(1, min(9, int(b.get("level") or 1)))
+            doc.add_heading(txt, level=level)
+            para_count += 1
+        elif btype in ("bullet", "list", "list_item"):
+            doc.add_paragraph(txt, style="List Bullet")
+            para_count += 1
+        else:
+            doc.add_paragraph(txt)
+            para_count += 1
+
+    parent = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".ds_docx_", suffix=".docx", dir=parent)
+    os.close(fd)
+    try:
+        doc.save(tmp_path)
+        os.replace(tmp_path, path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
+
+    return {
+        "path": path,
+        "block_count": len(blocks),
+        "paragraph_count": para_count,
+        "size_bytes": os.path.getsize(path),
+        "sha256": _sha256(path),
+        "app_used": "macos.python-docx",
+    }
+
+
+def doc_read(path: str, max_chars: int = 50000) -> dict[str, Any]:
+    ext = Path(path).suffix.lower()
+    if ext == ".docx":
+        import docx
+
+        doc = docx.Document(path)
+        paras = [p.text for p in doc.paragraphs]
+        for tbl in doc.tables:
+            for row in tbl.rows:
+                paras.append("\t".join(c.text.strip() for c in row.cells))
+        full = "\n".join(paras)
+        truncated = len(full) > max_chars
+        text = full[:max_chars]
+        return {
+            "text": text,
+            "paragraphs": len(paras),
+            "pages": max(1, (len(full) // 1800) + 1),
+            "truncated": truncated,
+            "app_used": "macos.python-docx",
+        }
+    # Fallback for .doc / .rtf via macOS native /usr/bin/textutil
+    if Path("/usr/bin/textutil").is_file():
+        cp = subprocess.run(
+            ["/usr/bin/textutil", "-convert", "txt", "-stdout", path],
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+        if cp.returncode == 0:
+            full = cp.stdout
+            truncated = len(full) > max_chars
+            text = full[:max_chars]
+            lines = [ln for ln in full.splitlines() if ln.strip()]
+            return {
+                "text": text,
+                "paragraphs": len(lines),
+                "pages": max(1, (len(full) // 1800) + 1),
+                "truncated": truncated,
+                "app_used": "macos.textutil",
+            }
+    raise RuntimeError(f"Unsupported document format on macOS: {ext}")

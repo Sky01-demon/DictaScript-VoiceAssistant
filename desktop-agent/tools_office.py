@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import sys
 import re
 import shutil
 import tempfile
@@ -209,6 +210,20 @@ def _get_sheet(wb, sheet_name: str | None):
 
 def _read_sheet_via_progid(progid: str, path: str, sheet_name: str | None, max_rows: int,
                            timeout: float = 60.0):
+    if sys.platform == "darwin":
+        import macos_office
+        try:
+            r = macos_office.sheet_read(path, sheet_name=sheet_name, max_rows=max_rows)
+        except KeyError as exc:
+            raise ToolError("E_SHEET_NOT_FOUND", f"未找到工作表：{sheet_name}", layer=LAYER, safe_to_fallback=True) from exc
+        return {
+            "sheet": r["sheet_name"],
+            "columns": r["columns"],
+            "rows": r["rows"],
+            "row_count": r["row_count"],
+            "column_count": len(r["columns"]),
+            "truncated": r["truncated"],
+        }
     def body(app, session):
         wb = _open_workbook(app, session, path, True)
         ws, real_name = _get_sheet(wb, sheet_name)
@@ -435,6 +450,39 @@ def _office_sheet_write(args, ctx):
         with os.fdopen(orig_fd, "wb") as dst, open(path, "rb") as src:
             shutil.copyfileobj(src, dst)
 
+    if sys.platform == "darwin":
+        import macos_office
+        try:
+            res = macos_office.sheet_write(path, columns, [list(r) for r in norm_rows], sheet_name=sheet_name)
+        except Exception as exc:
+            if orig_bak and os.path.isfile(orig_bak):
+                try:
+                    os.remove(orig_bak)
+                except OSError:
+                    pass
+            raise ToolError("E_SHEET_WRITE_FAILED", f"写入工作簿失败（{type(exc).__name__}）。",
+                            layer=LAYER, safe_to_fallback=True) from exc
+        sha = res["sha256"]
+        size_b = res["size_bytes"]
+        if orig_bak and os.path.isfile(orig_bak):
+            try:
+                os.remove(orig_bak)
+            except OSError:
+                pass
+        data = {
+            "path": path,
+            "sheet_name": res["sheet_name"],
+            "columns": columns,
+            "row_count": len(raw_rows),
+            "size_bytes": size_b,
+            "sha256": sha,
+            "app_used": "Excel.Application",
+            "backend": "macos.openpyxl",
+        }
+        if ctx.task_ctx is not None:
+            ctx.task_ctx.set_slot("last_table", {"columns": columns, "rows": [list(r) for r in norm_rows], "source": path})
+        return _ok(data)
+
     progid_list = _candidate_progids(args.get("app") or "auto", "sheet")
     last_exc: Exception | None = None
     committed = False
@@ -568,6 +616,27 @@ def _office_sheet_append(args, ctx):
     with open(path, "rb") as _f:
         orig_bytes = _f.read()
     orig_sha = hashlib.sha256(orig_bytes).hexdigest()
+    if sys.platform == "darwin":
+        import macos_office
+        try:
+            res = macos_office.sheet_append(path, [list(r) for r in norm_rows], sheet_name=args.get("sheet_name") or None)
+        except Exception as exc:
+            raise ToolError("E_SHEET_APPEND_FAILED", f"追加工作簿失败（{type(exc).__name__}）。",
+                            layer=LAYER, safe_to_fallback=True) from exc
+        data = {
+            "path": path,
+            "sheet_name": res["sheet_name"],
+            "appended_rows": res["appended_rows"],
+            "before_row_count": res["before_row_count"],
+            "row_count": res["row_count"],
+            "orig_last_row": res["before_row_count"] + 1,
+            "size_bytes": res["size_bytes"],
+            "sha256": res["sha256"],
+            "orig_sha256": orig_sha,
+            "app_used": "Excel.Application",
+            "backend": "macos.openpyxl",
+        }
+        return _ok(data)
     progid_list = _candidate_progids("auto", "sheet")
     last_exc: Exception | None = None
     committed = False
@@ -681,6 +750,25 @@ def _office_doc_write(args, ctx):
             orig_backup = _f.read()
     orig_sha = hashlib.sha256(orig_backup).hexdigest() if existed_before else None
 
+    if sys.platform == "darwin":
+        import macos_office
+        try:
+            res = macos_office.doc_write(path, blocks)
+        except Exception as exc:
+            raise ToolError("E_DOC_WRITE_FAILED", f"写入 Word 文档失败（{type(exc).__name__}）。",
+                            layer=LAYER, safe_to_fallback=True) from exc
+        data = {
+            "path": path,
+            "blocks": len(blocks),
+            "paragraphs": res["paragraph_count"],
+            "char_count": sum(len(b["text"]) for b in blocks),
+            "size_bytes": res["size_bytes"],
+            "sha256": res["sha256"],
+            "app_used": "Word.Application",
+            "backend": "macos.python-docx",
+        }
+        return _ok(data)
+
     progid_list = _candidate_progids(args.get("app") or "auto", "doc")
     last_exc: Exception | None = None
     committed = False
@@ -785,6 +873,18 @@ def _verify_doc_write(args, env, vctx):
         content_ok = False
         detail = ""
         if size_ok and sha_ok:
+            if sys.platform == "darwin":
+                import macos_office
+                part = macos_office.doc_read(path, max_chars=200000)
+                txt = part["text"]
+                blocks = args.get("blocks") or []
+                missing = [i for i, b in enumerate(blocks) if str(b.get("text") or "").strip() not in txt]
+                non_empty = bool(txt.strip()) and data.get("char_count", 0) > 0
+                content_ok = not missing and non_empty
+                detail = "" if content_ok else f"文档回读缺失块索引 {missing[:5]}"
+                checks.append({"name": "doc_readback", "ok": content_ok})
+                ok = all(c["ok"] for c in checks)
+                return {"verified": ok, "detail": "文档内容独立只读回读一致" if ok else detail, "checks": checks}
             progid = str(data.get("app_used") or "Word.Application")
 
             def read_text(app, session):
@@ -809,6 +909,27 @@ def _office_doc_read(args, ctx):
     ctx.check()
     path = _check_path(args.get("path"), must_exist=True)
     max_chars = int(args.get("max_chars", 500000))
+    if sys.platform == "darwin":
+        import macos_office
+        try:
+            part = macos_office.doc_read(path, max_chars=max_chars)
+        except Exception as exc:
+            raise ToolError("E_DOC_READ_FAILED", f"读取 Word 文档失败（{type(exc).__name__}）。",
+                            layer=LAYER, safe_to_fallback=True) from exc
+        data = {
+            "path": path,
+            "text": part["text"],
+            "char_count": len(part["text"]),
+            "paragraphs": part["paragraphs"],
+            "pages": part["pages"],
+            "truncated": part["truncated"],
+            "app_used": "Word.Application",
+            "backend": part.get("app_used", "macos.python-docx"),
+        }
+        if ctx.task_ctx is not None:
+            ctx.task_ctx.set_slot("last_text", data["text"][:200000])
+            ctx.task_ctx.remember_entity("text", f"{data['char_count']}字文本", ref=data["text"][:200000])
+        return _ok(data)
     st_before = os.stat(path)
     progid_list = _candidate_progids(args.get("app") or "auto", "doc")
     last_exc: Exception | None = None

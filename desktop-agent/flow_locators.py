@@ -110,6 +110,20 @@ def _proc_name(pid: int) -> str:
 def window_info(hwnd: int) -> dict[str, Any] | None:
     if not hwnd:
         return None
+    if sys.platform == "darwin":
+        import macos_ax
+        info = macos_ax.window_info_macos(int(hwnd))
+        if not info:
+            return None
+        return {
+            "hwnd": int(info["hwnd"]),
+            "title": str(info.get("title") or "")[:200],
+            "class_name": str(info.get("class") or info.get("proc") or "")[:120],
+            "pid": int(info.get("pid") or 0),
+            "process_name": str(info.get("proc") or ""),
+            "rect": list(info.get("rect") or [0, 0, 0, 0]),
+            "minimized": bool(info.get("minimized", False)),
+        }
     try:
         h = int(hwnd)
         if not _u32.IsWindow(h):
@@ -133,6 +147,20 @@ def window_info(hwnd: int) -> dict[str, Any] | None:
 
 
 def list_windows_win32(*, include_minimized: bool = True) -> list[dict[str, Any]]:
+    if sys.platform == "darwin":
+        import macos_ax
+        out: list[dict[str, Any]] = []
+        for info in macos_ax.list_windows_macos(include_minimized=include_minimized):
+            out.append({
+                "hwnd": int(info["hwnd"]),
+                "title": str(info.get("title") or "")[:200],
+                "class_name": str(info.get("class") or info.get("proc") or "")[:120],
+                "pid": int(info.get("pid") or 0),
+                "process_name": str(info.get("proc") or ""),
+                "rect": list(info.get("rect") or [0, 0, 0, 0]),
+                "minimized": bool(info.get("minimized", False)),
+            })
+        return out
     out: list[dict[str, Any]] = []
     hwnds: list[int] = []
 
@@ -287,8 +315,30 @@ def _ctrl_brief(ctrl) -> dict[str, Any] | None:
 
 
 def snapshot_uia_elements(hwnd: int, *, max_nodes: int = 300, timeout: float = 12.0) -> list[dict[str, Any]]:
-    """Capture safe UIA element descriptors (never values of password fields) with structural uia_path."""
+    """Capture safe UIA/AX element descriptors (never values of password fields) with structural uia_path."""
     hwnd = int(hwnd or 0)
+    if sys.platform == "darwin":
+        import macos_ax
+        info = macos_ax.window_info_macos(hwnd) if hwnd else macos_ax.foreground_window_macos()
+        if not info:
+            return []
+        wx1, wy1, wx2, wy2 = info["rect"]
+        ww, wh = max(1, wx2 - wx1), max(1, wy2 - wy1)
+        items = macos_ax.snapshot_ax_elements(int(info["hwnd"]), max_nodes=max_nodes, timeout=timeout)
+        for it in items:
+            it["uia_path"] = [{"role": p.get("role", ""), "idx": i + 1} for i, p in enumerate(it.get("path") or [])]
+            r = it.get("rect") or [0, 0, 0, 0]
+            cx, cy = (r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0
+            it["rel_pos"] = [round((cx - wx1) / ww, 4), round((cy - wy1) / wh, 4)]
+        ordered = sorted(
+            [it for it in items if (it["rect"][2] - it["rect"][0]) > 0 and (it["rect"][3] - it["rect"][1]) > 0],
+            key=lambda x: (int(x["rect"][1]), int(x["rect"][0])),
+        )
+        for rank, it in enumerate(ordered):
+            it["visual_rank"] = rank
+        for it in items:
+            it.setdefault("visual_rank", -1)
+        return items
     if not hwnd or not _u32.IsWindow(hwnd):
         return []
 

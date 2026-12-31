@@ -136,13 +136,120 @@ class MacOSCompatTests(unittest.TestCase):
             self.assertFalse(macos_platform.is_redirected_path(real_dir, strict=True))
             self.assertTrue(macos_platform.is_redirected_path(link_dir, strict=True))
 
-    def test_win32_only_subsystems_return_clean_errors(self):
-        with self.assertRaises(ToolError) as ctx:
-            tools_desktop._uia_run(lambda: None)
-        self.assertEqual(ctx.exception.code, "E_PLATFORM_UNSUPPORTED")
+    def test_macos_native_ax_desktop_and_locators(self):
+        import macos_ax, flow_locators
+        # _uia_run runs cleanly on macOS via worker thread
+        self.assertEqual(tools_desktop._uia_run(lambda: 42), 42)
+        guidance = macos_ax.accessibility_guidance()
+        self.assertIn("trusted", guidance)
+        self.assertIn("settings_url", guidance)
+        wins = flow_locators.list_windows_win32(include_minimized=False)
+        self.assertIsInstance(wins, list)
+        if wins:
+            info = flow_locators.window_info(wins[0]["hwnd"])
+            self.assertIsNotNone(info)
+            self.assertEqual(info["hwnd"], wins[0]["hwnd"])
+            class _Ctx:
+                task_ctx = None
+                def check(self): pass
+            obs = tools_desktop._desktop_observe({"hwnd": wins[0]["hwnd"], "max_nodes": 20}, _Ctx())
+            self.assertTrue(obs["ok"])
+            self.assertEqual(obs["layer"], "ax")
+            self.assertEqual(obs["data"]["platform"], "darwin")
+            v = tools_desktop._verify_desktop_observe({}, obs, None)
+            self.assertTrue(v["verified"])
+
+    def test_macos_native_office_xlsx_and_docx(self):
+        import tools_office
+        # Win32 STA is still rejected cleanly, while process snapshot & native Office backends work
         with self.assertRaises(RuntimeError):
             office_com.run_in_sta(lambda: None)
-        self.assertEqual(office_com.snapshot_process_pids(), {})
+        pids = office_com.snapshot_process_pids()
+        self.assertIsInstance(pids, dict)
+        self.assertGreater(len(pids), 0)
+        self.assertTrue(office_com.progid_installed("Excel.Application"))
+        self.assertTrue(office_com.progid_installed("Word.Application"))
+
+        class _Ctx:
+            task_ctx = None
+            def check(self): pass
+            def remaining(self, d=60.0): return d
+            def register_undo(self, *a, **kw): pass
+
+        ctx = _Ctx()
+        avail = tools_office._office_available({}, ctx)
+        self.assertTrue(avail["ok"])
+        self.assertIn("Excel.Application", avail["data"]["sheet_apps"])
+        self.assertIn("Word.Application", avail["data"]["doc_apps"])
+
+        with tempfile.TemporaryDirectory() as td:
+            xlsx = str(Path(td) / "demo.xlsx")
+            wres = tools_office._office_sheet_write(
+                {"path": xlsx, "sheet_name": "测试表", "columns": ["姓名", "分数"], "rows": [["张三", 95], ["李四", 88]]},
+                ctx,
+            )
+            self.assertTrue(wres["ok"])
+            vw = tools_office._verify_sheet_write(
+                {"columns": ["姓名", "分数"], "rows": [["张三", 95], ["李四", 88]]},
+                wres, ctx,
+            )
+            self.assertTrue(vw["verified"], vw)
+            ares = tools_office._office_sheet_append({"path": xlsx, "rows": [["王五", 92]]}, ctx)
+            self.assertTrue(ares["ok"])
+            self.assertEqual(ares["data"]["row_count"], 3)
+            rres = tools_office._office_sheet_read({"path": xlsx}, ctx)
+            self.assertTrue(rres["ok"])
+            self.assertEqual(rres["data"]["row_count"], 3)
+            self.assertEqual(rres["data"]["rows"][2], ["王五", 92])
+
+            docx_path = str(Path(td) / "demo.docx")
+            blocks = [
+                {"type": "heading", "level": 1, "text": "DictaScript 测试报告"},
+                {"type": "paragraph", "text": "macOS 原生 python-docx 读写验证通过。"},
+            ]
+            dw = tools_office._office_doc_write({"path": docx_path, "blocks": blocks}, ctx)
+            self.assertTrue(dw["ok"])
+            vdw = tools_office._verify_doc_write({"blocks": blocks}, dw, ctx)
+            self.assertTrue(vdw["verified"], vdw)
+            dr = tools_office._office_doc_read({"path": docx_path}, ctx)
+            self.assertTrue(dr["ok"])
+            self.assertIn("DictaScript 测试报告", dr["data"]["text"])
+            self.assertIn("python-docx", dr["data"]["text"])
+
+    def test_live_sensevoice_asr_and_silero_vad_when_models_present(self):
+        import subprocess, wave
+        import sensevoice_asr, endpoint_vad
+        try:
+            sensevoice_asr.resolve_model_dir()
+            vad_path = sensevoice_asr.resolve_vad_model_path()
+        except Exception:
+            self.skipTest("Local offline SenseVoice/VAD weights not downloaded yet")
+        with tempfile.TemporaryDirectory() as td:
+            aiff = Path(td) / "sample.aiff"
+            wav16k = Path(td) / "sample_16k.wav"
+            subprocess.run(["/usr/bin/say", "-v", "Tingting", "-o", str(aiff), "打开浏览器并搜索今天北京天气"], check=True)
+            subprocess.run(["/usr/bin/afconvert", "-f", "WAVE", "-d", "LEI16@16000", "-c", "1", str(aiff), str(wav16k)], check=True)
+            vad_model = endpoint_vad.acquire_silero_vad(vad_path)
+            events = []
+            try:
+                evad = endpoint_vad.AutoEndpointVAD(vad_model, silence_ms=500, min_speech_ms=150)
+                with wave.open(str(wav16k), "rb") as wf:
+                    pcm = wf.readframes(wf.getnframes())
+                pcm_padded = pcm + bytes(16000 * 2 * 800 // 1000)
+                for i in range(0, len(pcm_padded), 1024):
+                    chunk = pcm_padded[i:i+1024]
+                    if len(chunk) < 1024:
+                        chunk += bytes(1024 - len(chunk))
+                    events.extend(evad.feed(chunk))
+            finally:
+                endpoint_vad.release_silero_vad(vad_path, vad_model)
+            types = [e.get("type") for e in events]
+            self.assertIn("start", types)
+            self.assertIn("end", types)
+            res = sensevoice_asr.transcribe_wav_sensevoice(str(wav16k))
+            self.assertEqual(res["route"], "sensevoice")
+            self.assertIn("浏览器", res["text"])
+            self.assertIn("天气", res["text"])
 
     def test_webui_api_instantiates_cleanly_on_macos(self):
         with tempfile.TemporaryDirectory() as td:

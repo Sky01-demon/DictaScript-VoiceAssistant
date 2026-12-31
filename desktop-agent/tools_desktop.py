@@ -47,8 +47,23 @@ def _backend():
 
 
 def _uia_run(fn: Callable[[], Any], timeout: float = 12.0) -> Any:
+    if sys.platform == 'darwin':
+        box: dict[str, Any] = {}
+        def _worker():
+            try:
+                box["value"] = fn()
+            except Exception as exc:
+                box["exc"] = exc
+        t = threading.Thread(target=_worker, daemon=True)
+        t.start()
+        t.join(timeout=max(0.5, float(timeout)))
+        if t.is_alive():
+            raise ToolError("E_AX_TIMEOUT", "macOS Accessibility 调用超时。", safe_to_fallback=True)
+        if "exc" in box:
+            raise box["exc"]
+        return box.get("value")
     if sys.platform != 'win32':
-        raise ToolError('E_PLATFORM_UNSUPPORTED', 'Win32 UIA 桌面控件接口仅支持 Windows，当前 macOS 环境不可用。', safe_to_fallback=False)
+        raise ToolError('E_PLATFORM_UNSUPPORTED', 'Win32 UIA 桌面控件接口仅支持 Windows，当前平台不可用。', safe_to_fallback=False)
     return _backend()._run_in_uia_thread(fn, timeout=timeout)
 
 
@@ -71,6 +86,9 @@ def _vr(ok: bool, detail: str, checks: list[Any] | None = None) -> dict[str, Any
 
 
 def _pid_of(hwnd: int) -> int:
+    if sys.platform == "darwin":
+        import macos_ax
+        return macos_ax.pid_for_hwnd(int(hwnd))
     pid = wt.DWORD(0)
     _u32.GetWindowThreadProcessId(int(hwnd), ct.byref(pid))
     return int(pid.value)
@@ -139,6 +157,25 @@ def _role_matches(actual: str, wanted: str | None) -> bool:
 
 def _resolve_target_hwnd(args: dict[str, Any], *, check_default_self: bool = True) -> tuple[int, bool, dict[str, Any] | None]:
     explicit = args.get("hwnd") is not None
+    if sys.platform == "darwin":
+        import macos_ax
+        if explicit:
+            hwnd = int(args["hwnd"])
+            info = macos_ax.window_info_macos(hwnd)
+        else:
+            info = macos_ax.foreground_window_macos()
+            hwnd = int(info["hwnd"]) if info else 0
+        if not hwnd or not info:
+            return hwnd, explicit, _fail("E_WINDOW_NOT_FOUND", "目标窗口不存在。", "ax", committed=False, fallback=True)
+        pid = int(info.get("pid") or 0)
+        bar = host_window.resolve()
+        if (bar and hwnd == int(bar)) or (host_window.bound() and host_window.is_bar(hwnd, pid)):
+            return hwnd, explicit, _fail("E_SELF_WINDOW", "目标是助手自身主窗口，拒绝操作。", "ax",
+                                         committed=False, fallback=False)
+        if not explicit and check_default_self and host_window.is_self(pid, hwnd):
+            return hwnd, explicit, _fail("E_SELF_WINDOW", "默认前台窗口属于助手进程，拒绝盲目操作。", "ax",
+                                         committed=False, fallback=False)
+        return hwnd, explicit, None
     hwnd = int(args["hwnd"]) if explicit else int(_u32.GetForegroundWindow() or 0)
     if not hwnd or not _u32.IsWindow(hwnd):
         return hwnd, explicit, _fail("E_WINDOW_NOT_FOUND", "目标窗口不存在。", "uia", committed=False, fallback=True)
@@ -242,6 +279,50 @@ def _desktop_observe(args: dict[str, Any], ctx) -> dict[str, Any]:
         return err
     max_nodes = int(args.get("max_nodes") or 100)
 
+    if sys.platform == "darwin":
+        import macos_ax, macos_platform
+        guidance = macos_ax.accessibility_guidance()
+        raw_els = macos_ax.snapshot_ax_elements(hwnd, max_nodes=max_nodes, timeout=10.0)
+        els: list[dict[str, Any]] = []
+        for idx, el in enumerate(raw_els, start=1):
+            item: dict[str, Any] = {
+                "ref": f"e{idx}",
+                "name": el.get("name", ""),
+                "role": el.get("role", "Unknown"),
+                "ax_role": el.get("ax_role", ""),
+                "automation_id": el.get("automation_id", ""),
+                "rect": list(el.get("rect") or [0, 0, 0, 0]),
+                "enabled": bool(el.get("enabled", True)),
+                "offscreen": bool(el.get("offscreen", False)),
+                "is_password": bool(el.get("is_password", False)),
+            }
+            if not item["is_password"] and "value" in el:
+                item["value"] = el["value"]
+            els.append(item)
+        with _REFS_LOCK:
+            for el in els:
+                _REFS[el["ref"]] = {
+                    "hwnd": hwnd, "runtime_id": [], "automation_id": el["automation_id"],
+                    "name": el["name"], "role": el["role"], "rect": list(el["rect"]),
+                }
+            while len(_REFS) > 5000:
+                _REFS.pop(next(iter(_REFS)))
+        fg_info = macos_ax.foreground_window_macos()
+        fg = int(fg_info["hwnd"]) if fg_info else 0
+        sw, sh = macos_platform.screen_size()
+        data = {
+            "foreground_hwnd": fg,
+            "window": {"hwnd": hwnd, "title": _window_title(hwnd), "pid": _pid_of(hwnd)},
+            "elements": els,
+            "element_count": len(els),
+            "screen_size": [int(sw), int(sh)],
+            "accessibility_trusted": guidance["trusted"],
+            "accessibility_guidance": guidance["message"],
+            "platform": "darwin",
+        }
+        return {"ok": True, "data": data, "verified": True, "side_effect_committed": False,
+                "layer": "ax", "layer_attempts": [{"layer": "ax", "ok": True, "committed": False}]}
+
     def _snapshot():
         root = auto.ControlFromHandle(hwnd)
         if root is None:
@@ -322,6 +403,10 @@ def _desktop_observe(args: dict[str, Any], ctx) -> dict[str, Any]:
 
 
 def _window_title(hwnd: int) -> str:
+    if sys.platform == "darwin":
+        import macos_ax
+        info = macos_ax.window_info_macos(int(hwnd))
+        return str((info or {}).get("title") or "")
     # Win32 window text only — never create COM objects on a non-STA caller thread.
     buf = ct.create_unicode_buffer(512)
     try:
@@ -338,7 +423,11 @@ def _verify_desktop_observe(args, env, vctx):
     els = d.get("elements") or []
     refs = [el.get("ref") for el in els]
     seq_ok = refs == [f"e{i + 1}" for i in range(len(els))]
-    live = bool(hwnd and _u32.IsWindow(hwnd))
+    if sys.platform == "darwin":
+        import macos_ax
+        live = bool(hwnd and macos_ax.window_info_macos(hwnd) is not None)
+    else:
+        live = bool(hwnd and _u32.IsWindow(hwnd))
     ok = live and d.get("element_count") == len(els) and seq_ok and len(refs) == len(set(refs))
     return _vr(ok, "已检查窗口存活与元素编号完整性", [{"live": live, "elements": len(els)}])
 
@@ -349,6 +438,9 @@ def _window_has_text(hwnd: int, needle: str) -> bool:
     target = str(needle or "")
     if not target:
         return False
+    if sys.platform == "darwin":
+        import macos_ax
+        return macos_ax.ax_window_has_text(int(hwnd), target, timeout=6.0)
 
     def _scan():
         root = auto.ControlFromHandle(hwnd)
@@ -386,6 +478,36 @@ def _uia_invoke(args: dict[str, Any], ctx) -> dict[str, Any]:
     hwnd, _explicit, err = _resolve_target_hwnd(args)
     if err:
         return err
+    if sys.platform == "darwin":
+        import macos_ax
+        res = macos_ax.ax_invoke(
+            hwnd,
+            target_name=args.get("target_name"),
+            automation_id=args.get("automation_id"),
+            role=args.get("role"),
+            index=int(args.get("index") or 1),
+            timeout=10.0,
+        )
+        st = res.get("status")
+        if st == "no_permission":
+            g = res.get("guidance") or macos_ax.accessibility_guidance()
+            return _fail("E_ACCESSIBILITY_PERMISSION", g["message"], "ax", committed=False, fallback=False, data={"guidance": g})
+        if st == "notfound":
+            return _fail("E_NOT_FOUND", "目标窗口中未找到匹配且可用的 macOS AX 控件（未执行任何点击）。", "ax", committed=False, fallback=True)
+        if st == "ambiguous":
+            return _fail("E_AMBIGUOUS", f"匹配到 {res.get('count')} 个同名控件，拒绝盲点第一个。", "ax", committed=False, fallback=False)
+        if st != "done":
+            return _fail("E_NO_PATTERN", "目标控件不支持 AXPress/点击操作，未执行动作。", "ax", committed=False, fallback=True)
+        data = {
+            "hwnd": hwnd,
+            "target_name": res.get("target_name", ""),
+            "role": res.get("role", ""),
+            "method": res.get("method", "ax_axpress"),
+            "state_ok": bool(res.get("state_ok", True)),
+        }
+        return {"ok": True, "data": data, "verified": bool(res.get("state_ok", True)),
+                "side_effect_committed": True, "layer": "ax",
+                "layer_attempts": [{"layer": "ax", "ok": True, "committed": True}]}
     target_name = str(args.get("target_name") or "") or None
     automation_id = args.get("automation_id")
     role = args.get("role")
@@ -528,6 +650,39 @@ def _uia_set_text(args: dict[str, Any], ctx) -> dict[str, Any]:
     hwnd, _explicit, err = _resolve_target_hwnd(args)
     if err:
         return err
+    if sys.platform == "darwin":
+        import macos_ax
+        res = macos_ax.ax_set_text(
+            hwnd,
+            text,
+            target_name=target_name,
+            automation_id=automation_id,
+            role=args.get("role"),
+            index=int(args.get("index") or 1),
+            clear_first=bool(args.get("clear_first", True)),
+            press_enter=bool(args.get("press_enter", False)),
+            timeout=10.0,
+        )
+        st = res.get("status")
+        if st == "no_permission":
+            g = res.get("guidance") or macos_ax.accessibility_guidance()
+            return _fail("E_ACCESSIBILITY_PERMISSION", g["message"], "ax", committed=False, fallback=False, data={"guidance": g})
+        if st == "password":
+            return _fail("E_PASSWORD_PROTECTED", "目标是密码框，拒绝写入且不读取其值。", "ax", committed=False, fallback=False)
+        if st == "notfound":
+            return _fail("E_NOT_FOUND", "未找到唯一可用的非密码可写控件，未写入任何文字。", "ax", committed=False, fallback=True)
+        if st != "done":
+            return _fail("E_UIA_SET_VALUE_FAILED", f"AXValue 写入失败（{res.get('exc')}）。", "ax", committed=False, fallback=False)
+        data = {
+            "hwnd": hwnd,
+            "target_name": str(res.get("target_name") or "")[:120],
+            "text_len": len(text),
+            "method": res.get("method", "ax_value"),
+            "value_matched": bool(res.get("value_matched")),
+        }
+        return {"ok": True, "data": data, "verified": bool(res.get("value_matched")),
+                "side_effect_committed": True, "layer": "ax",
+                "layer_attempts": [{"layer": "ax", "ok": True, "committed": True}]}
     method = "uia_value"
     target_label = target_name or str(automation_id or "")
 
@@ -691,6 +846,25 @@ def _desktop_input(args: dict[str, Any], ctx) -> dict[str, Any]:
 
     ctx.check()
     expected = args.get("expected_hwnd")
+    if sys.platform == "darwin":
+        import macos_ax
+        fg_info = macos_ax.foreground_window_macos()
+        fg = int(fg_info["hwnd"]) if fg_info else 0
+        if expected is not None and fg != int(expected):
+            return _fail("E_INPUT_TARGET_CHANGED", f"前台窗口已变化（当前 {fg} != 期望 {int(expected)}），未发送输入。",
+                         "physical_input", committed=False, fallback=False)
+        r = macos_ax.ax_desktop_input(
+            text=payload if kind == "type" else None,
+            keys=payload if kind != "type" else None,
+        )
+        if not r.get("ok"):
+            return _fail(str(r.get("code") or "E_INPUT_DISPATCH_FAILED"),
+                         str((r.get("guidance") or {}).get("message") or r.get("message") or "macOS 物理输入失败"),
+                         "physical_input", committed=False, fallback=False)
+        data = {"dispatched": True, "kind": kind, "text_len": len(payload) if kind == "type" else len(raw_keys)}
+        return {"ok": True, "data": data, "verified": False, "side_effect_committed": True,
+                "layer": "physical_input",
+                "layer_attempts": [{"layer": "physical_input", "ok": True, "verified": False, "committed": True}]}
     fg = int(_u32.GetForegroundWindow() or 0)
     if expected is not None and fg != int(expected):
         note = "；Enter 可能提交表单，已在发送前拦截" if (payload.lower() == "enter" or "enter" in payload.lower()) else ""
@@ -736,8 +910,14 @@ def _verify_desktop_input(args, env, vctx):
     d = env.get("data") or {}
     # Verify never turns an unconfirmed SendInput dispatch into a verified business effect.
     ok = False
+    if sys.platform == "darwin":
+        import macos_ax
+        fg_info = macos_ax.foreground_window_macos()
+        fg_now = int(fg_info["hwnd"]) if fg_info else 0
+    else:
+        fg_now = int(_u32.GetForegroundWindow() or 0)
     return _vr(ok, "键盘事件已派发（或未核实业务结果），无独立环境证据可证明业务生效；如实保持未核实。",
-               [{"dispatched": d.get("dispatched") is True, "foreground": int(_u32.GetForegroundWindow() or 0)}])
+               [{"dispatched": d.get("dispatched") is True, "foreground": fg_now}])
 
 
 # --------------------------------------------------------------------------- specs

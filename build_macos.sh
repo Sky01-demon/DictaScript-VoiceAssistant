@@ -40,6 +40,12 @@ echo "==> Running macOS compatibility tests"
 PYTHONPATH="$ROOT/desktop-agent:$ROOT/src-python" DICTASCRIPT_KEYCHAIN_BACKEND=memory \
   "$VENV_PY" -m pytest desktop-agent/tests/test_macos_compat.py -q
 
+MODEL_DATA_ARGS=()
+if [ -f "$ROOT/models/sensevoice-int8/model.int8.onnx" ] && [ -f "$ROOT/models/sensevoice-int8/tokens.txt" ]; then
+  echo "==> Bundling local offline SenseVoice + Silero VAD models into .app"
+  MODEL_DATA_ARGS+=(--add-data "$ROOT/models/sensevoice-int8:models/sensevoice-int8")
+fi
+
 echo "==> Building macOS DictaScript.app bundle with PyInstaller"
 rm -rf "$ROOT/build/DictaScript" "$ROOT/dist/DictaScript" "$ROOT/dist/DictaScript.app"
 "$VENV_PY" -m PyInstaller \
@@ -53,7 +59,13 @@ rm -rf "$ROOT/build/DictaScript" "$ROOT/dist/DictaScript" "$ROOT/dist/DictaScrip
   --paths "$ROOT/src-python" \
   --add-data "$ROOT/desktop-agent/web:web" \
   --add-data "$ROOT/desktop-agent/assets:assets" \
+  "${MODEL_DATA_ARGS[@]}" \
   --hidden-import macos_platform \
+  --hidden-import macos_ax \
+  --hidden-import macos_office \
+  --hidden-import ApplicationServices \
+  --hidden-import docx \
+  --hidden-import openpyxl \
   --hidden-import rpa_backend \
   --hidden-import rpa_backend.common \
   --hidden-import rpa_backend.screen_overlay \
