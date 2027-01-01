@@ -32,7 +32,7 @@ import model_tool_client
 import flow_protocol
 import flow_locators
 import flow_capture
-from flow_store import FlowStore
+from flow_store import FlowStore, FlowStoreError
 from flow_engine import FlowEngine, RunController
 
 FLOW_TOOL_PREFIX = "flow_tool_"
@@ -221,6 +221,7 @@ class FlowManager:
         self.last_saved_flow_id = ""
         self._registered_flow_tools: dict[str, str] = {}
         self._scheduler: FlowScheduler | None = None
+        self._schedule_resume_checked = False
         self._closed = False
 
         # Re-expose already-saved automation tools into this session's shared registry.
@@ -1074,9 +1075,25 @@ class FlowManager:
         return {**saved, "title": flow_after["title"], "parameters": params_info, "say": say}
 
     # ------------------------------------------------------------------ scheduler lifecycle
+    def _resume_missed_schedules_once(self) -> bool:
+        with self._lock:
+            if self._schedule_resume_checked:
+                return True
+            resume_fn = getattr(self.store, "resume_schedules_after_restart", None)
+            if callable(resume_fn):
+                try:
+                    resume_fn()
+                except FlowStoreError:
+                    # Never start dispatching when missed-occurrence recovery could not be persisted.
+                    return False
+            self._schedule_resume_checked = True
+            return True
+
     def ensure_scheduler(self) -> None:
         with self._lock:
             if self._scheduler is not None or self._closed:
+                return
+            if not self._resume_missed_schedules_once():
                 return
             try:
                 scheds = self.store.list_schedules().get("schedules") or []
@@ -1161,6 +1178,9 @@ class FlowScheduler:
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
+            return
+        resume_once = getattr(self.manager, "_resume_missed_schedules_once", None)
+        if callable(resume_once) and not resume_once():
             return
         self._stop_event.clear()
         self._thread = threading.Thread(target=self._loop, name="dictascript-flow-scheduler", daemon=True)

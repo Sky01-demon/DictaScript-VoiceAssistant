@@ -2071,6 +2071,28 @@ class FlowStore:
                 return {"ok": False, "error_code": "E_STORE_WRITE", "error": str(exc)}
             return {"ok": True, "schedule": copy.deepcopy(rec)}
 
+    def resume_schedules_after_restart(self, now: float | None = None) -> int:
+        """Skip missed occurrences once, without recording a run or shifting interval cadence."""
+        with self.lock:
+            now = time.time() if now is None else float(now)
+            items = self._load_schedules_unlocked()
+            changed = 0
+            for rec in items:
+                if rec.get("enabled") is not True:
+                    continue
+                due = _safe_float(rec.get("next_run_at"), float("inf"))
+                if due >= now:  # An occurrence exactly at startup is still due.
+                    continue
+                if rec.get("kind") == "interval":
+                    step = max(5, _safe_int(rec.get("interval_min"), 5)) * 60
+                    rec["next_run_at"] = due + (int((now - due) // step) + 1) * step
+                else:
+                    rec["next_run_at"] = self._compute_next_run(rec, now)
+                changed += 1
+            if changed:
+                self._save_schedules_unlocked(items)
+            return changed
+
     def list_schedules(self, flow_id: str | None = None) -> dict:
         with self.lock:
             items = self._load_schedules_unlocked()
