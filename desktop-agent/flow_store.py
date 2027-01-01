@@ -2059,6 +2059,7 @@ class FlowStore:
                 "last_result_ok": prev.get("last_result_ok") if prev else None,
                 "created_at": _safe_float(prev.get("created_at"), now_ts) if prev else now_ts,
                 "updated_at": now_ts,
+                "state_rev": (_safe_int(prev.get("state_rev"), 0) if prev else 0) + 1,
             }
             rec["next_run_at"] = self._compute_next_run(rec, now_ts) if enabled else None
             if replace_index is not None:
@@ -2103,6 +2104,7 @@ class FlowStore:
                 target["enabled"] = False
                 target["next_run_at"] = None
             target["updated_at"] = now_ts
+            target["state_rev"] = _safe_int(target.get("state_rev"), 0) + 1
             self._save_schedules_unlocked(items)
             return {"ok": True, "schedule": copy.deepcopy(target)}
 
@@ -2115,7 +2117,7 @@ class FlowStore:
                 self._save_schedules_unlocked(remaining)
             return {"ok": True, "deleted": existed}
 
-    def due_schedules(self, now: float) -> list[dict]:
+    def due_schedules(self, now: float, *, claim: bool = False) -> list[dict]:
         with self.lock:
             items = self._load_schedules_unlocked()
             now_f = float(now)
@@ -2125,7 +2127,34 @@ class FlowStore:
                 and _safe_float(s.get("next_run_at"), float("inf")) <= now_f
             ]
             due.sort(key=lambda s: _safe_float(s.get("next_run_at"), 0.0))
+            if claim and due:
+                # Read, claim and advance under one lock. Never enqueue a failed write.
+                for rec in due:
+                    self._advance_schedule_record(rec, now_f, None)
+                    rec["state_rev"] = _safe_int(rec.get("state_rev"), 0) + 1
+                self._save_schedules_unlocked(items)
             return copy.deepcopy(due)
+
+    def schedule_is_current(self, item: dict) -> bool:
+        """An edit, toggle, deletion or a newer occurrence invalidates a queued item."""
+        with self.lock:
+            return any(
+                rec.get("enabled") is True
+                and rec.get("schedule_id") == item["schedule_id"]
+                and rec.get("flow_id") == item["flow_id"]
+                and rec.get("state_rev") == item["state_rev"]
+                for rec in self._load_schedules_unlocked()
+            )
+
+    def finish_scheduled_occurrence(self, item: dict, ok: bool) -> None:
+        """Only update the claimed occurrence; never advance the next trigger twice."""
+        with self.lock:
+            items = self._load_schedules_unlocked()
+            for rec in items:
+                if rec.get("schedule_id") == item["schedule_id"] and rec.get("state_rev") == item["state_rev"]:
+                    rec["last_result_ok"] = bool(ok)
+                    self._save_schedules_unlocked(items)
+                    return
 
     def advance_schedule(self, schedule_id: str, now: float, *, ok: bool | None = None) -> None:
         with self.lock:
@@ -2135,27 +2164,31 @@ class FlowStore:
             for rec in items:
                 if rec.get("schedule_id") != schedule_id:
                     continue
-                rec["last_run_at"] = now_f
-                if ok is not None:
-                    rec["last_result_ok"] = bool(ok)
-                if rec.get("enabled"):
-                    if rec.get("kind") == "interval":
-                        mins = rec.get("interval_min") or 5
-                        step = float(mins) * 60.0
-                        nxt = _safe_float(rec.get("next_run_at"), now_f)
-                        iters = 0
-                        while nxt <= now_f and iters < 10000:
-                            nxt += step
-                            iters += 1
-                        if nxt <= now_f:
-                            nxt = self._compute_next_run(rec, now_f) or (now_f + step)
-                        rec["next_run_at"] = nxt
-                    else:
-                        rec["next_run_at"] = self._compute_next_run(rec, now_f)
-                else:
-                    rec["next_run_at"] = None
-                rec["updated_at"] = time.time()
+                self._advance_schedule_record(rec, now_f, ok)
                 changed = True
                 break
             if changed:
                 self._save_schedules_unlocked(items)
+
+    def _advance_schedule_record(self, rec: dict, now_f: float, ok: bool | None) -> None:
+        rec["last_run_at"] = now_f
+        if ok is not None:
+            rec["last_result_ok"] = bool(ok)
+        if rec.get("enabled"):
+            if rec.get("kind") == "interval":
+                mins = rec.get("interval_min") or 5
+                step = float(mins) * 60.0
+                nxt = _safe_float(rec.get("next_run_at"), now_f)
+                iters = 0
+                while nxt <= now_f and iters < 10000:
+                    nxt += step
+                    iters += 1
+                if nxt <= now_f:
+                    nxt = self._compute_next_run(rec, now_f) or (now_f + step)
+                rec["next_run_at"] = nxt
+            else:
+                rec["next_run_at"] = self._compute_next_run(rec, now_f)
+        else:
+            rec["next_run_at"] = None
+        rec["updated_at"] = time.time()
+

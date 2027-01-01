@@ -708,7 +708,8 @@ class FlowManager:
     def run_flow(self, flow_id: str, *, params: dict[str, Any] | None = None,
                  confirm_cb=None, trigger: str = "manual", debug: bool = False,
                  step_mode: bool = False, breakpoints: list | None = None,
-                 dry_run: bool = False, version: int | None = None) -> dict[str, Any]:
+                 dry_run: bool = False, version: int | None = None,
+                 scheduled_occurrence: dict | None = None) -> dict[str, Any]:
         with self._lock:
             if self._closed:
                 return {"ok": False, "verified": False, "error_code": "E_CLOSED", "error": "助手正在退出，无法运行流程。", "say": "助手正在退出。"}
@@ -732,6 +733,9 @@ class FlowManager:
                 return {"ok": False, "verified": False, "error_code": "E_FLOW_NOT_FOUND", "say": "未找到该流程。", "error": "未找到该流程。"}
             params_clean = normalize_array_param_inputs(flow_doc.get("inputs_schema") or {}, params or {})
             ai_on = bool((self.cfg.get("flow_healing") or {}).get("ai_enabled"))
+            # Loading the flow can take time. Revalidate at the handoff to the engine.
+            if scheduled_occurrence is not None and not self.store.schedule_is_current(scheduled_occurrence):
+                return {"ok": False, "verified": False, "error_code": "E_SCHEDULE_CHANGED"}
             return self.engine.run(
                 flow_doc, params=params_clean, controller=ctrl, confirm_cb=confirm_cb or self.confirm_cb,
                 trigger=trigger, run_id=run_id, debug=debug or step_mode, step_mode=step_mode,
@@ -1172,51 +1176,64 @@ class FlowScheduler:
         while not self._stop_event.is_set() and not self.manager._closed:
             try:
                 now = time.time()
-                due = self.manager.store.due_schedules(now)
-                for s in due:
-                    sid = str(s.get("schedule_id") or "")
-                    # Advance before dispatch -> cannot fire twice even if slow or failing.
-                    self.manager.store.advance_schedule(sid, now)
+                busy = self.manager.is_running()
+                due = self.manager.store.due_schedules(now, claim=True)
+                for item in due:
+                    # Capture contention at trigger time. The worker may be occupied by that very flow.
+                    if not busy:
+                        try:
+                            self._q.put_nowait(item)
+                            continue
+                        except queue.Full:
+                            pass
                     try:
-                        self._q.put_nowait(s)
-                    except queue.Full:
-                        pass
+                        self._record_busy_skip(item)
+                    except Exception:
+                        # A broken run log must not drop the other claimed occurrences.
+                        continue
             except Exception:
                 pass
             self._stop_event.wait(self.tick_sec)
 
+    def _record_busy_skip(self, item: dict) -> None:
+        store = self.manager.store
+        if not store.schedule_is_current(item):
+            return
+        fid = item["flow_id"]
+        rec = store.start_run(fid, trigger="schedule", params=item.get("params") or {})
+        rid = (rec.get("run") or {}).get("run_id") if rec.get("ok") else None
+        if rid:
+            store.finish_run(fid, rid, ok=False, verified=False, error_code="E_FLOW_BUSY",
+                             error="另一个流程正在运行或调度队列已满，本次定时任务已跳过")
+        store.finish_scheduled_occurrence(item, False)
+
     def _work_loop(self) -> None:
         while not self._stop_event.is_set():
             try:
-                s = self._q.get(timeout=0.3)
+                item = self._q.get(timeout=0.3)
             except queue.Empty:
                 continue
-            if s is None:
+            if item is None or self._stop_event.is_set() or self.manager._closed:
                 break
-            if self._stop_event.is_set() or self.manager._closed:
-                break
-            sid = str(s.get("schedule_id") or "")
-            fid = str(s.get("flow_id") or "")
-            ok = False
+            store = self.manager.store
             try:
                 if self.manager.is_running():
-                    # Another flow is actively controlling mouse/browser/desktop -> skip safely, record honestly.
-                    rec_start = self.manager.store.start_run(fid, trigger="schedule", params=s.get("params") or {})
-                    rid = (rec_start.get("run") or {}).get("run_id") if rec_start.get("ok") else ""
-                    if rid:
-                        self.manager.store.finish_run(
-                            fid, rid, ok=False, verified=False,
-                            error_code="E_FLOW_BUSY", error="另一个流程正在运行，本次定时任务已跳过以避免并发冲突",
-                        )
+                    self._record_busy_skip(item)
+                    continue
+                if not store.schedule_is_current(item):
+                    continue
+                try:
+                    res = self.manager.run_flow(item["flow_id"], params=item.get("params") or {},
+                                                trigger="schedule", scheduled_occurrence=item)
+                except Exception:
+                    res = {"ok": False}
+                if res.get("error_code") == "E_FLOW_BUSY":
+                    self._record_busy_skip(item)
                 else:
-                    res = self.manager.run_flow(fid, params=s.get("params") or {}, trigger="schedule")
-                    ok = bool(res.get("ok") and res.get("verified"))
+                    store.finish_scheduled_occurrence(item, bool(res.get("ok") and res.get("verified")))
             except Exception:
-                ok = False
-            try:
-                self.manager.store.advance_schedule(sid, time.time(), ok=ok)
-            except Exception:
-                pass
+                # A failed read must not authorize a stale run or stop the worker.
+                continue
 
     def stop(self) -> None:
         self._stop_event.set()
