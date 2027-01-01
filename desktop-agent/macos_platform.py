@@ -459,18 +459,32 @@ def cursor_pos() -> tuple[int, int]:
         return 0, 0
 
 
+def _utf8_env() -> dict[str, str]:
+    """Environment that makes pbcopy/pbpaste treat bytes as UTF-8.
+
+    They pick the encoding from the locale variables. An app opened from Finder
+    or the Dock has none, so Chinese text would be stored as mojibake, and reading
+    it back through the same wrong encoding would still look correct.
+    """
+    return {**os.environ, "LC_ALL": "en_US.UTF-8"}
+
+
 def clipboard_get() -> str:
+    """Clipboard text ("" when there is none). Raises OSError if it cannot be read."""
     res = subprocess.run(
         ["/usr/bin/pbpaste"],
-        capture_output=True, text=True, timeout=5, check=False,
+        capture_output=True, timeout=5, check=False, env=_utf8_env(),
     )
-    return res.stdout if res.returncode == 0 else ""
+    if res.returncode != 0:
+        raise OSError(f"pbpaste failed ({res.returncode})")
+    return res.stdout.decode("utf-8", errors="replace")
 
 
 def clipboard_set(text: str) -> bool:
     res = subprocess.run(
         ["/usr/bin/pbcopy"],
-        input=str(text), text=True, capture_output=True, timeout=5, check=False,
+        input=str(text).encode("utf-8", errors="replace"),
+        capture_output=True, timeout=5, check=False, env=_utf8_env(),
     )
     return res.returncode == 0
 

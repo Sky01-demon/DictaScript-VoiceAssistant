@@ -228,10 +228,12 @@ def cg_type_text(text: str, interval_ms: int = 0) -> None:
         elif ch == "\t":
             cg_press_vk(0x09)
         else:
+            # 长度单位是 UTF-16 码元：emoji 与扩展区汉字占 2 个。
+            units = len(ch.encode("utf-16-le", "surrogatepass")) // 2
             d = _Quartz.CGEventCreateKeyboardEvent(None, 0, True)
-            _Quartz.CGEventKeyboardSetUnicodeString(d, len(ch), ch)
+            _Quartz.CGEventKeyboardSetUnicodeString(d, units, ch)
             u = _Quartz.CGEventCreateKeyboardEvent(None, 0, False)
-            _Quartz.CGEventKeyboardSetUnicodeString(u, len(ch), ch)
+            _Quartz.CGEventKeyboardSetUnicodeString(u, units, ch)
             _Quartz.CGEventPost(_Quartz.kCGHIDEventTap, d)
             _Quartz.CGEventPost(_Quartz.kCGHIDEventTap, u)
         if interval_ms > 0:

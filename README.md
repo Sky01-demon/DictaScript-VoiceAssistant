@@ -353,6 +353,8 @@ open dist/DictaScript.app
 
 - **辅助功能**（`系统设置 → 隐私与安全性 → 辅助功能`）：AXUIElement 树遍历、控件
   invoke / set-text、窗口操作需要。可在设置面板点「打开辅助功能设置」跳转。
+- **屏幕录制**（可选）：未授权时系统不提供其他应用的窗口标题，窗口列表显示应用名，
+  元素操作改按窗口位置匹配；同一应用有位置重叠的多个窗口时会拒绝操作。
 - **麦克风**：`.app` 的 Info.plist 已声明 `NSMicrophoneUsageDescription`，首次录音会弹授权。
 - 未授权时相关工具返回 `E_ACCESSIBILITY_PERMISSION` / `E_SELF_WINDOW` 等结构化错误，不会崩溃。
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import sys
 import time
 from typing import Optional
@@ -350,11 +351,17 @@ CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 0x0002
 
 
+def _utf8_env() -> dict[str, str]:
+    """pbcopy/pbpaste 按 locale 变量决定编码；从访达启动的 .app 没有这些变量，中文会变乱码。"""
+    return {**os.environ, "LC_ALL": "en_US.UTF-8"}
+
+
 def set_clipboard_text(text: str) -> bool:
     if IS_MACOS:
         try:
             import subprocess
-            proc = subprocess.run(["/usr/bin/pbcopy"], input=str(text).encode("utf-8"), capture_output=True, timeout=5)
+            proc = subprocess.run(["/usr/bin/pbcopy"], input=str(text).encode("utf-8"), capture_output=True,
+                                  timeout=5, env=_utf8_env())
             return proc.returncode == 0
         except Exception:
             return False
@@ -385,7 +392,7 @@ def get_clipboard_text() -> str:
     if IS_MACOS:
         try:
             import subprocess
-            proc = subprocess.run(["/usr/bin/pbpaste"], capture_output=True, timeout=5)
+            proc = subprocess.run(["/usr/bin/pbpaste"], capture_output=True, timeout=5, env=_utf8_env())
             if proc.returncode == 0:
                 return proc.stdout.decode("utf-8", errors="replace")
         except Exception:

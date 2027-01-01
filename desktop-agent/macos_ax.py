@@ -133,6 +133,25 @@ def open_accessibility_settings() -> bool:
         return False
 
 
+# 目标应用卡死时，单次 AX 调用默认要等约 6 秒才返回；遍历一个节点要读近十个属性，
+# 而遍历的截止时间只在节点之间检查，所以必须把单次调用的等待压短。
+_AX_MESSAGING_TIMEOUT_S = 2.0
+_ax_timeout_set = False
+
+
+def _ax_app_element(pid: int) -> Any:
+    """AXUIElement for ``pid``, after bounding how long any AX call may block."""
+    global _ax_timeout_set
+    if not _ax_timeout_set:
+        try:
+            # 设在 system-wide 元素上即对本进程的全部 AX 调用生效。
+            AS.AXUIElementSetMessagingTimeout(AS.AXUIElementCreateSystemWide(), _AX_MESSAGING_TIMEOUT_S)
+        except Exception:  # noqa: BLE001 - keep the system default
+            pass
+        _ax_timeout_set = True
+    return AS.AXUIElementCreateApplication(int(pid))
+
+
 def _ax_attr(elem: Any, attr: str) -> Any:
     try:
         err, val = AS.AXUIElementCopyAttributeValue(elem, attr, None)
@@ -317,7 +336,7 @@ def _ax_focused_window_number(pid: int) -> int:
     if pid <= 0 or not _AX_AVAILABLE or AS is None:
         return 0
     try:
-        app_el = AS.AXUIElementCreateApplication(int(pid))
+        app_el = _ax_app_element(pid)
         for attr in ("AXFocusedWindow", "AXMainWindow"):
             win = _ax_attr(app_el, attr)
             if win is None:
@@ -372,7 +391,7 @@ def pid_for_hwnd(hwnd: int) -> int:
 def _ax_windows_for_pid(pid: int) -> list[Any]:
     if not _AX_AVAILABLE or AS is None or pid <= 0:
         return []
-    app_el = AS.AXUIElementCreateApplication(int(pid))
+    app_el = _ax_app_element(pid)
     wins = _ax_attr(app_el, "AXWindows")
     try:
         return list(wins) if wins else []
@@ -414,8 +433,11 @@ def _match_ax_window_by_hwnd(hwnd: int, info: dict[str, Any] | None) -> Any:
             if len(by_rect) == 1:
                 return by_rect[0]
             return None
-        return None
-    # No title on the CGWindow row: only match when the bounds are unique.
+        # 没有「屏幕录制」权限时系统不给窗口标题，list_windows_macos 用应用名顶替；
+        # 这种标题不是证据，改按下面的位置唯一匹配。真实标题对不上则仍然 fail-closed。
+        if target_title != str(info.get("proc") or ""):
+            return None
+    # No usable title on the CGWindow row: only match when the bounds are unique.
     # Never fall back to the focused window or the first window.
     if rr > rl and rb > rt:
         by_rect = []
@@ -454,7 +476,7 @@ def _ax_root_for_window(hwnd: int, pid: int | None = None) -> tuple[Any, int]:
     resolved_pid = int(pid or 0)
     if resolved_pid <= 0:
         return None, 0
-    return AS.AXUIElementCreateApplication(resolved_pid), resolved_pid
+    return _ax_app_element(resolved_pid), resolved_pid
 
 
 def snapshot_ax_elements(
@@ -508,7 +530,7 @@ def element_at_position(x: int, y: int, *, pid: int | None = None) -> dict[str, 
     """Return AXUIElement brief at screen coordinates (x, y)."""
     if not _AX_AVAILABLE or AS is None or not is_accessibility_trusted(prompt=False):
         return None
-    target = AS.AXUIElementCreateApplication(int(pid)) if pid else AS.AXUIElementCreateSystemWide()
+    target = _ax_app_element(pid) if pid else AS.AXUIElementCreateSystemWide()
     try:
         err, elem = AS.AXUIElementCopyElementAtPosition(target, float(x), float(y), None)
         if err == 0 and elem is not None:
@@ -567,15 +589,15 @@ def _cg_click(x: int, y: int) -> None:
     Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev_up)
 
 
-def _cg_key_combo(keys_spec: str) -> bool:
-    """Send a key or modifier combo like 'cmd+a', 'ctrl+c', 'enter' via Quartz CGEvent."""
+def _parse_key_combo(keys_spec: str) -> tuple[int, int] | None:
+    """Return (keycode, modifier flags), or None when any part is not supported."""
     parts = [p.strip().lower() for p in str(keys_spec or "").split("+") if p.strip()]
     if not parts:
-        return False
+        return None
     flags = 0
     key_name = parts[-1]
     for mod in parts[:-1]:
-        if mod in ("cmd", "command", "meta", "super", "win"):
+        if mod in ("cmd", "command", "meta", "super", "win", "windows"):
             flags |= Quartz.kCGEventFlagMaskCommand
         elif mod in ("ctrl", "control"):
             flags |= Quartz.kCGEventFlagMaskControl
@@ -583,9 +605,19 @@ def _cg_key_combo(keys_spec: str) -> bool:
             flags |= Quartz.kCGEventFlagMaskAlternate
         elif mod in ("shift",):
             flags |= Quartz.kCGEventFlagMaskShift
+        else:
+            # 丢掉不认识的修饰键会把快捷键变成另一个键（例如 "fn+q" 变成直接输入 q）。
+            return None
     code = _MAC_KEYCODES.get(key_name)
-    if code is None:
+    return None if code is None else (code, flags)
+
+
+def _cg_key_combo(keys_spec: str) -> bool:
+    """Send a key or modifier combo like 'cmd+a', 'ctrl+c', 'enter' via Quartz CGEvent."""
+    parsed = _parse_key_combo(keys_spec)
+    if parsed is None:
         return False
+    code, flags = parsed
     ev_down = Quartz.CGEventCreateKeyboardEvent(None, code, True)
     ev_up = Quartz.CGEventCreateKeyboardEvent(None, code, False)
     if flags:
@@ -601,13 +633,36 @@ def _cg_type_text(text: str) -> bool:
     if not text:
         return True
     for ch in text:
+        # 长度单位是 UTF-16 码元：emoji 与扩展区汉字占 2 个，传 1 会截成半个代理对。
+        units = len(ch.encode("utf-16-le", "surrogatepass")) // 2
         ev_down = Quartz.CGEventCreateKeyboardEvent(None, 0, True)
         ev_up = Quartz.CGEventCreateKeyboardEvent(None, 0, False)
-        Quartz.CGEventKeyboardSetUnicodeString(ev_down, len(ch), ch)
-        Quartz.CGEventKeyboardSetUnicodeString(ev_up, len(ch), ch)
+        Quartz.CGEventKeyboardSetUnicodeString(ev_down, units, ch)
+        Quartz.CGEventKeyboardSetUnicodeString(ev_up, units, ch)
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev_down)
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev_up)
     return True
+
+
+def _pick_match(matches: list[dict[str, Any]], index: int | None) -> dict[str, Any] | None:
+    """The 1-based ``index``-th match, or None when it does not exist.
+
+    Never clamps: asking for the 5th of 2 controls must not act on the 2nd.
+    """
+    pos = 1 if index is None else int(index)
+    return matches[pos - 1] if 1 <= pos <= len(matches) else None
+
+
+def _write_confirmed(before: Any, readback: Any, wanted: str, text: str) -> bool:
+    """Whether reading AXValue back proves the write took effect.
+
+    Controls may normalise what they store (add a scheme, a trailing newline), so
+    containing ``text`` is enough, but only if the value changed: otherwise a
+    silently ignored write of "1" into a field holding "10" would look confirmed.
+    """
+    if not isinstance(readback, str):
+        return False
+    return readback == wanted or (bool(text) and text in readback and readback != before)
 
 
 def ax_invoke(
@@ -634,8 +689,9 @@ def ax_invoke(
         return {"status": "notfound"}
     if len(matches) > 1 and index is None:
         return {"status": "ambiguous", "count": len(matches)}
-    idx = max(0, min(len(matches) - 1, int(index or 1) - 1))
-    chosen = matches[idx]
+    chosen = _pick_match(matches, index)
+    if chosen is None:
+        return {"status": "notfound"}
     elem = chosen.get("_ax_elem")
     if _AX_AVAILABLE and AS is not None and elem is not None:
         for action in ("AXPress", "AXConfirm", "AXRaise"):
@@ -701,8 +757,9 @@ def ax_set_text(
         return {"status": "notfound"}
     if len(matches) > 1 and index is None:
         return {"status": "ambiguous", "count": len(matches)}
-    idx = max(0, min(len(matches) - 1, int(index or 1) - 1))
-    chosen = matches[idx]
+    chosen = _pick_match(matches, index)
+    if chosen is None:
+        return {"status": "notfound"}
     if chosen.get("is_password"):
         return {"status": "password"}
     elem = chosen.get("_ax_elem")
@@ -711,21 +768,25 @@ def ax_set_text(
     try:
         AS.AXUIElementSetAttributeValue(elem, "AXFocused", True)
         new_val = str(text)
-        if not clear_first:
-            existing = _ax_attr(elem, "AXValue")
-            if isinstance(existing, str):
-                new_val = existing + new_val
+        before = _ax_attr(elem, "AXValue")
+        if not clear_first and isinstance(before, str):
+            new_val = before + new_val
         err = AS.AXUIElementSetAttributeValue(elem, "AXValue", new_val)
         if err != 0:
             return {"status": "write_error", "exc": f"AXError({err})"}
         readback = _ax_attr(elem, "AXValue")
-        matched = isinstance(readback, str) and (str(text) in readback)
-        if press_enter:
-            _cg_key_combo("enter")
+        matched = _write_confirmed(before, readback, new_val, str(text))
+        enter_sent = False
+        if press_enter and matched:
+            # 回车发给当前前台窗口：目标不在最前面时会误提交别的应用。
+            fg = foreground_window_macos()
+            if fg and int(fg.get("hwnd") or 0) == int(hwnd):
+                enter_sent = _cg_key_combo("enter")
         return {
             "status": "done",
             "method": "ax_value",
             "value_matched": matched,
+            "enter_sent": enter_sent,
             "target_name": chosen["name"],
             "readback": readback[:120] if isinstance(readback, str) else "",
         }
@@ -786,6 +847,9 @@ def ax_desktop_input(
     """Send native macOS Quartz mouse/keyboard input."""
     if not is_accessibility_trusted(prompt=False):
         return {"ok": False, "code": "E_ACCESSIBILITY_PERMISSION", "guidance": accessibility_guidance()}
+    if keys and _parse_key_combo(str(keys)) is None:
+        # 先校验再动手，避免点击和文字已经发出去之后才报告失败。
+        return {"ok": False, "code": "E_INVALID_KEYS", "message": f"Unsupported macOS key spec: {keys}"}
     actions: list[str] = []
     if click and len(click) >= 2:
         _cg_click(int(click[0]), int(click[1]))
@@ -794,8 +858,6 @@ def ax_desktop_input(
         _cg_type_text(str(text))
         actions.append(f"text(len={len(str(text))})")
     if keys:
-        ok = _cg_key_combo(str(keys))
-        if not ok:
-            return {"ok": False, "code": "E_INVALID_KEYS", "message": f"Unsupported macOS key spec: {keys}"}
+        _cg_key_combo(str(keys))
         actions.append(f"keys({keys})")
     return {"ok": True, "actions": actions}
