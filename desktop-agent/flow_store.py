@@ -810,13 +810,38 @@ class FlowStore:
             vpath = folder / "versions" / f"v{prog['version']}.json"
             if vpath.exists() or vpath.is_symlink():
                 return {"ok": False, "error_code": "E_VERSION_CONFLICT", "error": "目标版本快照已存在，拒绝覆盖历史版本"}
+            old_meta = copy.deepcopy(meta)
+            version_written = False
+            meta_written = False
             try:
+                # flow.json is the commit point: write the new snapshot and metadata first,
+                # and expose the new version only after both succeeded.
                 _write_json(vpath, prog)
-                _write_json(folder / "flow.json", prog)
+                version_written = True
                 meta["updated_at"] = prog["updated_at"]
                 meta["is_tool"] = bool(prog.get("is_tool", False))
                 _write_json(folder / "meta.json", meta)
+                meta_written = True
+                _write_json(folder / "flow.json", prog)
             except FlowStoreError as exc:
+                rollback_errors: list[str] = []
+                if meta_written:
+                    try:
+                        _write_json(folder / "meta.json", old_meta)
+                    except Exception as restore_exc:
+                        rollback_errors.append(f"meta 恢复失败（{type(restore_exc).__name__}）")
+                if version_written:
+                    try:
+                        vpath.unlink()
+                    except FileNotFoundError:
+                        pass
+                    except Exception as unlink_exc:
+                        rollback_errors.append(f"新快照清理失败（{type(unlink_exc).__name__}）")
+                if rollback_errors:
+                    return {
+                        "ok": False, "error_code": "E_STORE_RECOVERY",
+                        "error": "新版本保存失败，回滚未完全完成：" + "；".join(rollback_errors),
+                    }
                 return {"ok": False, "error_code": "E_STORE_WRITE", "error": str(exc)}
             return {
                 "ok": True, "flow_id": flow_id, "version": prog["version"], "revision": prog["revision"],
