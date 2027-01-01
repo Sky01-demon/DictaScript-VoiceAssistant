@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from unittest import mock
 
@@ -22,8 +23,8 @@ INSTALLER = ROOT / "installer"
 SCRIPT = ROOT / "scripts" / "build_installer.py"
 
 
-def _load_build_installer():
-    spec = importlib.util.spec_from_file_location("build_installer_under_test", SCRIPT)
+def _load(path: Path):
+    spec = importlib.util.spec_from_file_location(f"{path.stem}_under_test", path)
     mod = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
     spec.loader.exec_module(mod)
@@ -40,7 +41,7 @@ def _csc() -> Path | None:
 class InstallerVersionConsistencyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.mod = _load_build_installer()
+        cls.mod = _load(SCRIPT)
 
     def test_version_source_uses_requested_version(self):
         source = self.mod.version_source("1.2.3")
@@ -50,6 +51,25 @@ class InstallerVersionConsistencyTests(unittest.TestCase):
     def test_default_version_comes_from_tauri_config(self):
         expected = json.loads((ROOT / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))["version"]
         self.assertEqual(self.mod.app_version_from_config(), expected)
+
+    def test_every_build_file_has_the_released_version(self):
+        version = self.mod.app_version_from_config()
+        pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        cargo = tomllib.loads((ROOT / "src-tauri" / "Cargo.toml").read_text(encoding="utf-8"))
+        lock = tomllib.loads((ROOT / "src-tauri" / "Cargo.lock").read_text(encoding="utf-8"))
+        package = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
+        found = {
+            "pyproject.toml": pyproject["project"]["version"],
+            "package.json": package["version"],
+            "Cargo.toml": cargo["package"]["version"],
+            # build_native.py runs cargo --locked, which fails when these two differ.
+            "Cargo.lock": next(p["version"] for p in lock["package"] if p["name"] == cargo["package"]["name"]),
+            "build_voice_exe.py": _load(ROOT / "desktop-agent" / "build_voice_exe.py").VERSION,
+        }
+        self.assertEqual(found, dict.fromkeys(found, version))
+        nuitka_args = pyproject["tool"]["tauri-runtime"]["build"]["nuitka-args"]
+        self.assertIn(f"--product-version={version}.0", nuitka_args)
+        self.assertIn(f"--file-version={version}.0", nuitka_args)
 
     def test_default_version_rejects_invalid_config(self):
         with tempfile.TemporaryDirectory(prefix="ds_installer_cfg_") as td:

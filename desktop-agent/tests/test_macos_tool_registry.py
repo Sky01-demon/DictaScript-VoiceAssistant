@@ -3,8 +3,8 @@
 
 The review asked for registry-level coverage: schema validation + verifier
 execution, not direct handler calls. These tests run the real ``ToolRegistry``
-against real macOS inputs, and skip cleanly when macOS / PyObjC is not
-available (e.g. on Windows).
+against a fake desktop (see macos_fakes), or the real one when opted in, and
+skip cleanly when macOS / PyObjC is not available (e.g. on Windows).
 
 IMPORTANT: no macOS-only module is imported at module import time so that
 ``python -m unittest discover`` on Windows can import this file and cleanly
@@ -21,9 +21,11 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC_PYTHON = ROOT.parent / "src-python"
-for _p in (str(ROOT), str(SRC_PYTHON)):
+for _p in (str(ROOT), str(SRC_PYTHON), str(ROOT / "tests")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+
+from macos_fakes import FRONT_HWND, LIVE_GUI, use_fake_desktop  # noqa: E402
 
 IS_MACOS = sys.platform == "darwin"
 
@@ -82,6 +84,9 @@ def _target_window():
 
 @unittest.skipUnless(MACOS_READY, "macOS + PyObjC only")
 class ToolRegistryMacOSTests(unittest.TestCase):
+    def setUp(self):
+        use_fake_desktop(self)
+
     def test_desktop_observe_passes_schema_and_verifier(self):
         win = _target_window()
         if win is None:
@@ -112,6 +117,9 @@ class ToolRegistryMacOSTests(unittest.TestCase):
         data = res["data"]
         self.assertEqual(data["count"], len(data["windows"]))
         self.assertIsInstance(data["foreground_hwnd"], int)
+        if not LIVE_GUI:
+            self.assertEqual(data["foreground_hwnd"], FRONT_HWND)
+            self.assertEqual([w["hwnd"] for w in data["windows"] if w["active"]], [FRONT_HWND])
 
     def test_window_focus_rejects_stale_hwnd(self):
         reg = _registry()
@@ -119,6 +127,7 @@ class ToolRegistryMacOSTests(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertEqual(res["error_code"], "E_WINDOW_NOT_FOUND")
 
+    @unittest.skipUnless(LIVE_GUI, "set DICTASCRIPT_LIVE_GUI_TESTS=1 to move a real window")
     def test_window_arrange_with_hwnd_list_verifies_or_reports_failure(self):
         win = _target_window()
         if win is None:
@@ -372,6 +381,9 @@ class MacOSOpenPolicyTests(unittest.TestCase):
 
 @unittest.skipUnless(IS_MACOS, "macOS only")
 class MacOSAXSecurityTests(unittest.TestCase):
+    def setUp(self):
+        use_fake_desktop(self)
+
     def test_stale_hwnd_resolves_to_no_root(self):
         import macos_ax
         self.assertEqual(macos_ax.snapshot_ax_elements(99999999, max_nodes=10, timeout=2), [])
@@ -552,6 +564,7 @@ class MacOSSayAndKeychainTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 macos_platform._load_or_create_master_key()
 
+    @unittest.skipUnless(LIVE_GUI, "set DICTASCRIPT_LIVE_GUI_TESTS=1 to use the login Keychain")
     def test_real_keychain_roundtrip(self):
         """Real Security.framework creation + readback (uses a throwaway service name)."""
         import macos_platform
@@ -590,6 +603,9 @@ class MacOSSayAndKeychainTests(unittest.TestCase):
 
 @unittest.skipUnless(IS_MACOS, "macOS only")
 class MacOSUntrustedAXTests(unittest.TestCase):
+    def setUp(self):
+        use_fake_desktop(self)
+
     def test_untrusted_accessibility_blocks_actions(self):
         import macos_ax
         with patch.object(macos_ax, "is_accessibility_trusted", return_value=False):
@@ -682,6 +698,9 @@ class MacOSOfficeUndoTests(unittest.TestCase):
 class MacOSActionsRuntimeBranchTests(unittest.TestCase):
     """Exercise the macOS branches of actions._semantic_action and
     script_runtime.Player._mac_control with mocked UIA backends."""
+
+    def setUp(self):
+        use_fake_desktop(self)
 
     class _FakeUia:
         def __init__(self, res):

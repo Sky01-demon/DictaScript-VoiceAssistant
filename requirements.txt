@@ -1,4 +1,4 @@
-# DictaScript 1.0.0, CPython 3.12 x64 on Windows. Runtime only.
+# DictaScript, CPython 3.12 x64 on Windows. Runtime only.
 # Local speech recognition, endpoint detection, and recording
 numpy==2.5.5
 sherpa-onnx==2.0.4

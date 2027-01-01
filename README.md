@@ -347,12 +347,18 @@ SKIP_INSTALL=1 ./build_macos.sh
 open dist/DictaScript.app
 ```
 
+需要 **Python 3.12**，且模型已用 `scripts/download_models.py` 下载。版本号取自 `src-tauri/tauri.conf.json`。
 产物是 **arm64 单架构**（未构建 universal2，Intel Mac 需自行在 x86_64 上构建）。
+
+打包前会运行 `desktop-agent/tests/test_macos_*.py`，默认使用假桌面：不读取也不移动真实窗口、不弹出测试窗口、不写登录钥匙串。
+需要连同这些真实桌面测试一起跑时，设置 `DICTASCRIPT_LIVE_GUI_TESTS=1`。
 
 ### 系统权限
 
 - **辅助功能**（`系统设置 → 隐私与安全性 → 辅助功能`）：AXUIElement 树遍历、控件
   invoke / set-text、窗口操作需要。可在设置面板点「打开辅助功能设置」跳转。
+- **屏幕录制**（可选）：未授权时系统不提供其他应用的窗口标题，窗口列表显示应用名，
+  元素操作改按窗口位置匹配；同一应用有位置重叠的多个窗口时会拒绝操作。
 - **麦克风**：`.app` 的 Info.plist 已声明 `NSMicrophoneUsageDescription`，首次录音会弹授权。
 - 未授权时相关工具返回 `E_ACCESSIBILITY_PERMISSION` / `E_SELF_WINDOW` 等结构化错误，不会崩溃。
 
@@ -388,7 +394,8 @@ open dist/DictaScript.app
 ### Keychain 重新签名与迁移说明
 
 - 当前 macOS 构建使用 ad-hoc 签名（`codesign --sign -`），**未做 Apple 公证（notarization）**，也没有 Developer ID 签名。
-  每次重新构建，ad-hoc 签名的代码身份都会变化。
+  每次重新构建，ad-hoc 签名的代码身份都会变化。本机有固定的代码签名证书时，可用
+  `CODESIGN_IDENTITY="证书名称" ./build_macos.sh` 保持身份不变，免去重复授权。
 - Keychain 条目的访问控制（ACL）绑定创建它的程序身份。重新构建或重新签名后首次读取
   `DictaScript.MasterKey.v1` 时，macOS 可能弹出一次性的钥匙串授权提示，需要用户输入登录密码并选择「始终允许」。
   如果用户拒绝，读取会失败并直接报错，程序**不会**新建或覆盖主密钥。

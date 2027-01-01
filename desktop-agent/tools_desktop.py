@@ -645,8 +645,9 @@ def _mac_readback(hwnd: int, target_name: str | None, automation_id: str | None,
     if len(matches) > 1 and index is None:
         # 写入阶段此时会返回 E_AMBIGUOUS；核对阶段同样不能猜第一个。
         return False, None
-    idx = max(0, min(len(matches) - 1, int(index or 1) - 1))
-    hit = matches[idx]
+    hit = macos_ax._pick_match(matches, index)
+    if hit is None:
+        return False, None
     if hit.get("is_password"):
         return False, None
     elem = hit.get("_ax_elem")
