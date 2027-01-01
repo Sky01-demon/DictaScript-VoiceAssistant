@@ -83,6 +83,10 @@ class FakeAS:
             elem[attr] = value
         return 0
 
+    def AXUIElementCopyElementAtPosition(self, target, x, y, _out):
+        self.hit_test = (target, x, y)
+        return (0, {"AXRole": "AXButton", "AXTitle": "OK"}) if x >= 0 else (-25200, None)
+
 
 class MacAXCase(unittest.TestCase):
     def setUp(self):
@@ -190,6 +194,93 @@ class MessagingTimeoutTests(MacAXCase):
     def test_timeout_failure_does_not_block_ax(self):
         with patch.object(self.ax, "AXUIElementSetMessagingTimeout", side_effect=RuntimeError):
             self.assertEqual(macos_ax._ax_app_element(3), {"pid": 3})
+
+
+class ElementLookupTests(MacAXCase):
+    def test_element_at_position_asks_the_app_or_the_whole_screen(self):
+        self.assertEqual(macos_ax.element_at_position(5, 6)["name"], "OK")
+        self.assertEqual(self.ax.hit_test, ("system-wide", 5.0, 6.0))
+        macos_ax.element_at_position(5, 6, pid=42)
+        self.assertEqual(self.ax.hit_test[0], {"pid": 42})
+        self.assertIsNone(macos_ax.element_at_position(-1, 6))
+
+    def test_window_text_search_covers_names_and_values_but_never_passwords(self):
+        elements = [{"name": "Title", "value": "Milk"}, {"name": "hunter2", "value": "hunter2", "is_password": True}]
+        with patch.object(macos_ax, "snapshot_ax_elements", return_value=elements):
+            found = {text: macos_ax.ax_window_has_text(7, text) for text in ("Title", "Milk", "hunter2", "Eggs", "")}
+        self.assertEqual(found, {"Title": True, "Milk": True, "hunter2": False, "Eggs": False, "": False})
+
+
+@unittest.skipUnless(IS_MACOS, "macos_platform needs fcntl")
+class MultiDisplayTests(unittest.TestCase):
+    """Cocoa measures up from the bottom of the main display; CGEvent and CGWindow measure down from its top."""
+
+    # name: (frame, visible frame) as Cocoa reports them, each (x, y, width, height)
+    COCOA = {
+        "main": ((0, 0, 1440, 900), (0, 60, 1440, 815)),  # 60pt Dock, 25pt menu bar
+        "left": ((-1920, -180, 1920, 1080), (-1920, -180, 1920, 1055)),  # taller, tops aligned
+        "above": ((200, 900, 1000, 500), (200, 900, 1000, 475)),
+    }
+    TOP_LEFT = {  # the same, each (left, top, right, bottom)
+        "main": ((0, 0, 1440, 900), (0, 25, 1440, 840)),
+        "left": ((-1920, 0, 0, 1080), (-1920, 25, 0, 1080)),
+        "above": ((200, -500, 1200, 0), (200, -475, 1200, 0)),
+    }
+
+    def setUp(self):
+        import macos_platform
+        self.mac = macos_platform
+
+    @staticmethod
+    def _rect(x, y, w, h):
+        return NS(origin=NS(x=x, y=y), size=NS(width=w, height=h))
+
+    def _use(self, names, *, appkit=True):
+        """Attach ``names``. Without ``appkit`` only CoreGraphics (top-left) answers."""
+        rect = self._rect
+        bounds = {}
+        for i, name in enumerate(names, start=1):
+            l, t, r, b = self.TOP_LEFT[name][0]
+            bounds[i] = rect(l, t, r - l, b - t)
+        screens = [NS(frame=lambda f=f: rect(*f), visibleFrame=lambda v=v: rect(*v))
+                   for f, v in (self.COCOA[n] for n in names)]
+        modules = {
+            "Quartz": NS(CGMainDisplayID=lambda: 1, CGDisplayBounds=bounds.__getitem__,
+                         CGGetActiveDisplayList=lambda _max, _ids, _n: (0, tuple(bounds), len(bounds))),
+            "AppKit": NS(NSScreen=NS(screens=lambda: screens)) if appkit else None,  # None: import fails
+        }
+        self.enterContext(patch.dict(sys.modules, modules))
+
+    def test_cocoa_frames_become_top_left_rects(self):
+        self._use(["main", "left", "above"])
+        self.assertEqual([(s["frame"], s["visible"]) for s in self.mac.screens_macos()], list(self.TOP_LEFT.values()))
+        self.assertEqual(self.mac.virtual_screen_rect(), (-1920, -500, 3360, 1580))
+
+    def test_core_graphics_fallback_is_not_flipped_again(self):
+        self._use(["main", "left", "above"], appkit=False)
+        frames = [frame for frame, _visible in self.TOP_LEFT.values()]
+        self.assertEqual([s["frame"] for s in self.mac.screens_macos()], frames)
+        self.assertEqual([s["visible"] for s in self.mac.screens_macos()], frames)
+
+    def test_work_area_follows_the_display_holding_most_of_the_window(self):
+        self._use(["main", "left", "above"])
+        for rect, name in {
+            None: "main",
+            (100, 100, 400, 300): "main",
+            (-900, 100, 1000, 300): "left",  # 900pt on the left display, 100pt on main
+            (300, -400, 400, 300): "above",
+            (5000, 400, 50, 50): "main",  # off every display: the nearest one
+            (-5000, 400, 50, 50): "left",
+            (700, -9000, 50, 50): "above",
+        }.items():
+            with self.subTest(rect=rect):
+                self.assertEqual(self.mac.work_area_for_rect(rect), self.TOP_LEFT[name][1])
+
+    def test_no_display_information_falls_back_to_a_default_size(self):
+        with patch.dict(sys.modules, {"Quartz": None, "AppKit": None}):
+            self.assertEqual(self.mac.screens_macos(), [])
+            self.assertEqual(self.mac.virtual_screen_rect(), (0, 0, 1440, 900))
+            self.assertEqual(self.mac.work_area_for_rect((1, 2, 3, 4)), (0, 0, 1440, 900))
 
 
 @unittest.skipUnless(IS_MACOS, "macos_platform needs fcntl")

@@ -13,9 +13,11 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC_PYTHON = ROOT.parent / "src-python"
-for _p in (str(ROOT), str(SRC_PYTHON)):
+for _p in (str(ROOT), str(SRC_PYTHON), str(ROOT / "tests")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
+
+from macos_fakes import use_fake_desktop  # noqa: E402
 
 if sys.platform == "darwin":
     import config
@@ -123,6 +125,7 @@ class MacOSCompatTests(unittest.TestCase):
 
     def test_screen_monitors_windows_and_symlink_guard(self):
         import macos_platform
+        use_fake_desktop(self)
         w, h = macos_platform.screen_size()
         self.assertGreater(w, 0)
         self.assertGreater(h, 0)
@@ -139,6 +142,7 @@ class MacOSCompatTests(unittest.TestCase):
 
     def test_macos_native_ax_desktop_and_locators(self):
         import macos_ax, flow_locators
+        use_fake_desktop(self)
         # _uia_run runs cleanly on macOS via worker thread
         self.assertEqual(tools_desktop._uia_run(lambda: 42), 42)
         guidance = macos_ax.accessibility_guidance()

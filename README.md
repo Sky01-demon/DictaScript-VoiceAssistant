@@ -350,7 +350,7 @@ open dist/DictaScript.app
 需要 **Python 3.12**，且模型已用 `scripts/download_models.py` 下载。版本号取自 `src-tauri/tauri.conf.json`。
 产物是 **arm64 单架构**（未构建 universal2，Intel Mac 需自行在 x86_64 上构建）。
 
-打包前会运行 `desktop-agent/tests/test_macos_*.py`，默认不移动窗口、不弹出测试窗口、不写登录钥匙串。
+打包前会运行 `desktop-agent/tests/test_macos_*.py`，默认使用假桌面：不读取也不移动真实窗口、不弹出测试窗口、不写登录钥匙串。
 需要连同这些真实桌面测试一起跑时，设置 `DICTASCRIPT_LIVE_GUI_TESTS=1`。
 
 ### 系统权限
