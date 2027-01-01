@@ -1,6 +1,6 @@
 [project]
 name = "dictascript-native"
-version = "1.0.0"
+version = "1.1.0"
 requires-python = ">=3.12,<3.13"
 
 # scripts/build_engine.py builds from a closed project snapshot. The plugin
@@ -22,5 +22,5 @@ nuitka-args = [
   "--nofollow-import-to=pytest,pydantic.mypy,pydantic.v1,comtypes.test,unittest.mock,win32com.test,numpy.tests",
   "--nofollow-import-to=scipy,matplotlib,torch,pandas,cv2,IPython,notebook,pip,setuptools",
   "--product-name=DictaScript", "--company-name=DictaScript", "--file-description=DictaScript Local Engine",
-  "--product-version=1.0.0.0", "--file-version=1.0.0.0"
+  "--product-version=1.1.0.0", "--file-version=1.1.0.0"
 ]

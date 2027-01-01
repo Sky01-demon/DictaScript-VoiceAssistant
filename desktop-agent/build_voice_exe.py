@@ -10,6 +10,7 @@ import argparse
 import hashlib
 from importlib import metadata
 from importlib.util import find_spec
+import json
 import os
 from pathlib import Path
 import shutil
@@ -31,7 +32,8 @@ SRC_PYTHON = REPO / "src-python"
 VENV = REPO / ".venv"
 PYTHON = VENV / "Scripts" / "python.exe"
 SITE = VENV / "Lib" / "site-packages"
-VERSION = "1.0.0"
+# Same version source as build_macos.sh and scripts/build_installer.py.
+VERSION = json.loads((REPO / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8"))["version"]
 PACKAGE_DIR = VOICE_NAME
 DEFAULT_BUILD_ROOT = REPO / "build"
 DEFAULT_STAGE = REPO / "dist" / PACKAGE_DIR

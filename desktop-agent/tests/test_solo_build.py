@@ -27,7 +27,7 @@ class StandaloneTests(unittest.TestCase):
         self.assertEqual(single_instance.MUTEX_NAME, r"Local\DictaScript.Standalone.Desktop.GUI.Singleton.v1")
         self.assertEqual(pack.PYTHON, HERE.parent / ".venv/Scripts/python.exe")
         self.assertEqual(pack.DEFAULT_STAGE, HERE.parent / "dist/DictaScript")
-        self.assertEqual(pack.VERSION, "1.0.0")
+        self.assertRegex(pack.VERSION, r"^\d+\.\d+\.\d+$")  # the spec turns it into a 4-part Windows version
 
     def test_spec_resource_and_backend_allowlists(self):
         text = pack.render_spec()
