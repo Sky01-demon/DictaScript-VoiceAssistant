@@ -538,6 +538,11 @@ class AgentLoop:
         cancelled = False
         t0 = time.monotonic()
         self._phase(own_ctx, "observe", "回放开始前观察环境")
+
+        def cancelled_finish() -> dict[str, Any]:
+            return self._replay_finish(own_ctx, results, False, False, True, t0,
+                                       "回放已停止。", "E_CANCELLED", base_model_calls)
+
         for idx, st in enumerate(steps):
             try:
                 own_ctx.checkpoint()
@@ -556,6 +561,8 @@ class AgentLoop:
                     cancelled = reason == "E_CANCELLED"
                     msg = "回放已取消。" if cancelled else ("权限/授权提示需人工处理。" if reason == "E_MANUAL_PERMISSION" else "回放步骤未获确认或无法确认，已停止。")
                     return self._replay_finish(own_ctx, results, False, False, cancelled, t0, msg, reason, base_model_calls)
+                if self._cancelled(own_ctx):
+                    return cancelled_finish()
                 if self.tool_hook is not None:
                     try:
                         self.tool_hook(tool)
@@ -564,6 +571,8 @@ class AgentLoop:
                 self._phase(own_ctx, "act", human_step_description(tool, args, spec))
                 tctx = self._make_tool_ctx(own_ctx, spec, confirm_cb or self.confirm)
                 args = _materialize_args(tool, args, own_ctx)
+                if self._cancelled(own_ctx):
+                    return cancelled_finish()
                 env = self.registry.execute(tool, args, tctx)
                 _update_table_slots(tool, args, env, own_ctx)
                 if env.get("cache_hit"):
@@ -574,26 +583,40 @@ class AgentLoop:
                 srec = self._summarize_step(tool, args, env, verified, 0, "replay")
                 own_ctx.record_step(srec)
                 results.append({**srec, "index": idx, "error": safe_label(str(env.get("error") or exp_msg), 160)})
+                if self._cancelled(own_ctx) or str(env.get("error_code") or "") == "E_CANCELLED":
+                    return cancelled_finish()
                 if verified:
                     executed += 1
                     if tool not in _TABLE_TOOLS and spec.risk_level != "read" and self.lcfg.settle_ms:
                         self._sleep_interruptible(own_ctx, self.lcfg.settle_ms / 1000.0)
+                    if self._cancelled(own_ctx):
+                        return cancelled_finish()
                     continue
                 msg = exp_msg or str(env.get("error") or (env.get("verification") or {}).get("detail") or "结果未核实")[:200]
                 return self._replay_finish(own_ctx, results, False, False, False, t0,
                                            f"回放第 {idx + 1} 步「{spec.description[:20]}」未通过验证，已停止后续步骤：{msg}",
                                            str(env.get("error_code") or "E_STEP_UNVERIFIED"), base_model_calls)
             except InterruptedError:
-                return self._replay_finish(own_ctx, results, False, False, True, t0, "回放已停止。", "E_CANCELLED", base_model_calls)
+                return cancelled_finish()
             except Exception as exc:
                 return self._replay_finish(own_ctx, results, False, False, False, t0,
                                            f"回放第 {idx + 1} 步异常（{type(exc).__name__}），已停止。", "E_REPLAY_STEP", base_model_calls)
+        if self._cancelled(own_ctx):
+            return cancelled_finish()
         # Final goal check: all steps verified
         all_verified = bool(results) and all(r["verified"] for r in results) and len(results) == len(steps)
         say = f"已按保存步骤执行 {executed}/{len(steps)} 步，全部经环境核实。" if all_verified else f"仅完成 {executed}/{len(steps)} 步并核实。"
         return self._replay_finish(own_ctx, results, all_verified, all_verified, False, t0, say, "", base_model_calls)
 
     def _replay_finish(self, context: TaskContext, results, ok, verified, cancelled, t0, say, code, base_mc) -> dict[str, Any]:
+        # Final receipt guard: a stop that arrives before the receipt is written
+        # wins over a would-be success/error; executed step records stay intact.
+        if not cancelled and self._cancelled(context):
+            ok = False
+            verified = False
+            cancelled = True
+            say = "回放已停止。"
+            code = "E_CANCELLED"
         model_delta = context.counters["model_calls"] - base_mc
         context.finish_turn(ok=ok, verified=verified, cancelled=cancelled, say=say)
         self._phase(context, "complete", say)
