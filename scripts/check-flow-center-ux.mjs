@@ -1073,6 +1073,91 @@ try {
     }
   });
 
+  await test('direct/dry/debug starts clear old preview and ignore late preview responses', async () => {
+    const modes = [
+      { key: '直跑', button: 'flowDirectRunBtn', debug: false },
+      { key: '预演', button: 'flowDryRunBtn', debug: false },
+      { key: '调试', button: 'flowStepRunBtn', debug: true },
+    ];
+    const settleRun = async (mode) => {
+      if (mode.debug) {
+        await page.waitForFunction(() => window.__dbgActive === true);
+        await el('flowDbgStopBtn').click();
+        await page.waitForFunction(() => window.__dbgActive !== true).catch(() => {});
+        await page.evaluate(() => { window.__dbgActive = false; });
+      } else {
+        await page.waitForFunction(() => window.__pendingRun === null, null, { timeout: 5000 });
+      }
+    };
+    const closeFlowSettings = async () => {
+      await el('settingsDone').click();
+      await page.waitForFunction(() => !window.__agentTest.state().settingsOpen);
+    };
+    try {
+      for (const mode of modes) {
+        // 情形 A：旧预览已经完成（确认按钮可用）后再启动直接/预演/调试，必须立即同步清除。
+        await page.evaluate(() => { window.__flowPreviewDelays = null; window.__dbgActive = false; window.__pendingRun = null; });
+        await openFlowCenterClean();
+        await openAlphaDetail();
+        await page.waitForSelector('#fp_search_keyword');
+        await el('fp_search_keyword').fill(`${mode.key}已有预览`);
+        await el('flowPreviewBtn').click();
+        await page.waitForFunction(() => !document.getElementById('flowConfirmRunBtn').disabled);
+        assert.ok(await el('flowPreviewBox').isVisible());
+        const readyRunBefore = (await calls('flow_run')).length;
+        await el(mode.button).click();
+        await page.waitForFunction((n) => window.calls.filter(c => c[0] === 'flow_run').length > n, readyRunBefore);
+        assert.equal(await el('flowConfirmRunBtn').isDisabled(), true, `${mode.key}（已有预览）: 启动后旧确认必须立即禁用`);
+        assert.ok(await el('flowPreviewBox').isHidden(), `${mode.key}（已有预览）: 启动后旧预览框必须立即隐藏并清除`);
+        const readyRunCalls = (await calls('flow_run')).slice(readyRunBefore);
+        assert.ok(readyRunCalls.length >= 1 && readyRunCalls.every(c => c[3] == null), `${mode.key}: 非凭票入口不得携带旧预览票据`);
+        await settleRun(mode);
+        await closeFlowSettings();
+
+        // 情形 B：旧预览请求仍在途中时启动直接/预演/调试，迟到响应不得回写票据或预览框。
+        await page.evaluate((key) => {
+          window.__flowPreviewDelays = { [key]: 650 };
+          window.__dbgActive = false;
+          window.__pendingRun = null;
+        }, mode.key);
+        await openFlowCenterClean();
+        await openAlphaDetail();
+        await page.waitForSelector('#fp_search_keyword');
+        await el('fp_search_keyword').fill(mode.key);
+        const pvBefore = (await calls('flow_preview')).length;
+        const runBefore = (await calls('flow_run')).length;
+
+        await el('flowPreviewBtn').click();
+        await page.waitForFunction((n) => window.calls.filter(c => c[0] === 'flow_preview').length > n, pvBefore);
+        assert.equal(await el('flowConfirmRunBtn').isDisabled(), true, '慢预览响应未返回时确认必须禁用');
+
+        await el(mode.button).click();
+        await page.waitForFunction((n) => window.calls.filter(c => c[0] === 'flow_run').length > n, runBefore);
+        assert.equal(await el('flowConfirmRunBtn').isDisabled(), true, `${mode.key}（迟到预览）: 启动运行后旧确认必须立即禁用`);
+        assert.ok(await el('flowPreviewBox').isHidden(), `${mode.key}（迟到预览）: 启动运行后旧预览框必须立即隐藏并清除`);
+        const runCalls = (await calls('flow_run')).slice(runBefore);
+        assert.ok(runCalls.length >= 1 && runCalls.every(c => c[3] == null), `${mode.key}: 非凭票入口不得携带旧预览票据`);
+
+        if (mode.debug) {
+          await page.waitForFunction(() => window.__dbgActive === true);
+        } else {
+          await page.waitForFunction(() => window.__pendingRun === null, null, { timeout: 5000 });
+        }
+        // 等过延迟的旧 flow_preview 响应真正到达，确认它不会重新打开预览或启用旧确认。
+        await page.waitForTimeout(850);
+        assert.equal(await el('flowConfirmRunBtn').isDisabled(), true, `${mode.key}: 迟到预览响应不得重新启用旧确认`);
+        assert.ok(await el('flowPreviewBox').isHidden(), `${mode.key}: 迟到预览响应不得回写预览框`);
+
+        if (mode.debug) {
+          await settleRun(mode);
+        }
+        await closeFlowSettings();
+      }
+    } finally {
+      await page.evaluate(() => { window.__flowPreviewDelays = null; window.__dbgActive = false; window.__pendingRun = null; });
+    }
+  });
+
   await test('narrow widths 320/360/421/510/632 have zero horizontal overflow across list, detail and all 5 tabs', async () => {
     await page.evaluate(() => { window.__dbgActive = false; window.__pendingRun = null; });
     for (const w of [320, 360, 421, 510, 632]) {

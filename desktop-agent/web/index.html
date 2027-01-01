@@ -5950,6 +5950,9 @@
 
   async function startFlowRun(opts, isDebug = false) {
     if (!flowUi.selectedId) return;
+    // 直接运行 / 预演检查 / 调试都走独立入口：启动前同步让旧预览票据与确认按钮失效，
+    // 并推进 previewSeq，阻止仍在途的旧预览响应迟到后重新写回确认区。
+    resetFlowPreviewUI();
     const c = collectFlowParams();
     if (c.error) { fcMsg(c.error, true); return; }
     try {
