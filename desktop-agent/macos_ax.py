@@ -409,6 +409,12 @@ def _match_ax_window_by_hwnd(hwnd: int, info: dict[str, Any] | None) -> Any:
     if not info or not _AX_AVAILABLE or AS is None:
         return None
     target_title = str(info.get("title") or "")
+    proc_title = str(info.get("proc") or "")
+    # Without Screen Recording permission CGWindowList omits kCGWindowName and
+    # list_windows_macos substitutes the owner name. That placeholder is not a
+    # real title: never let it match an AXTitle, even when some window happens
+    # to share the application name. Use unique bounds only.
+    placeholder_title = bool(proc_title) and target_title == proc_title
     rect = info.get("rect") or [0, 0, 0, 0]
     try:
         rl, rt, rr, rb = [int(v) for v in rect]
@@ -418,7 +424,7 @@ def _match_ax_window_by_hwnd(hwnd: int, info: dict[str, Any] | None) -> Any:
     wins = _ax_windows_for_pid(pid)
     if not wins:
         return None
-    if target_title:
+    if target_title and not placeholder_title:
         exact = [w for w in wins if str(_ax_attr(w, "AXTitle") or "") == target_title]
         if len(exact) == 1:
             return exact[0]
@@ -433,11 +439,9 @@ def _match_ax_window_by_hwnd(hwnd: int, info: dict[str, Any] | None) -> Any:
             if len(by_rect) == 1:
                 return by_rect[0]
             return None
-        # 没有「屏幕录制」权限时系统不给窗口标题，list_windows_macos 用应用名顶替；
-        # 这种标题不是证据，改按下面的位置唯一匹配。真实标题对不上则仍然 fail-closed。
-        if target_title != str(info.get("proc") or ""):
-            return None
-    # No usable title on the CGWindow row: only match when the bounds are unique.
+        return None
+    # No usable title on the CGWindow row (missing or owner-name placeholder):
+    # only match when the bounds are unique.
     # Never fall back to the focused window or the first window.
     if rr > rl and rb > rt:
         by_rect = []

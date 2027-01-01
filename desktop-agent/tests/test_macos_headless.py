@@ -178,6 +178,12 @@ class WindowMatchTests(MacAXCase):
         # Without Screen Recording permission CGWindowList has no titles.
         self.assertEqual(self._match("Notes", [600, 0, 900, 400]), "B")
 
+    def test_owner_name_placeholder_never_matches_same_named_window(self):
+        # The app has a window literally titled "Notes", but the target hwnd is
+        # the title-less window at B. The placeholder "Notes" must not select A.
+        rects = {"Notes": [0, 0, 500, 400], "Ideas": [600, 0, 900, 400]}
+        self.assertEqual(self._match("Notes", [600, 0, 900, 400], rects), "Ideas")
+
     def test_placeholder_with_ambiguous_bounds_stays_fail_closed(self):
         self.assertIsNone(self._match("Notes", [0, 0, 500, 400], {"A": [0, 0, 500, 400], "B": [2, 0, 500, 400]}))
 
