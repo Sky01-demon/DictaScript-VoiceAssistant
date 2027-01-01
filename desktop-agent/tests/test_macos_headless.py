@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -188,6 +190,49 @@ class MessagingTimeoutTests(MacAXCase):
     def test_timeout_failure_does_not_block_ax(self):
         with patch.object(self.ax, "AXUIElementSetMessagingTimeout", side_effect=RuntimeError):
             self.assertEqual(macos_ax._ax_app_element(3), {"pid": 3})
+
+
+@unittest.skipUnless(IS_MACOS, "macos_platform needs fcntl")
+class ExistingInstanceTests(unittest.TestCase):
+    def setUp(self):
+        import macos_platform
+        import single_instance
+        self.mac, self.single = macos_platform, single_instance
+        runtime = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(macos_platform, "get_runtime_dir", lambda: runtime))
+        self.scripts = []
+        self.enterContext(patch.object(macos_platform.subprocess, "run", self._osascript))
+
+    def _osascript(self, cmd, **_kw):
+        self.scripts.append(cmd[-1])
+        return NS(returncode=0)
+
+    def test_the_lock_holder_is_raised_by_pid_not_by_name(self):
+        first, detail = self.single.acquire_gui_instance()
+        self.assertTrue(first, detail)
+        self.addCleanup(self.mac.release_gui_lock, self.single.MUTEX_NAME)
+        self.assertTrue(self.single.notify_existing_instance("DictaScript"))
+        self.assertEqual(len(self.scripts), 1)
+        self.assertIn(f"whose unix id is {os.getpid()})", self.scripts[0])
+        # The main DictaScript app has the same name.
+        self.assertNotIn("DictaScript", self.scripts[0])
+
+    def test_without_a_usable_pid_no_process_is_touched(self):
+        lock = self.mac._lock_path_for(self.single.MUTEX_NAME)
+        self.assertFalse(self.single.notify_existing_instance())
+        for content in (b"", b"abc", b"0", b"-1", b"\xff"):
+            lock.write_bytes(content)
+            with self.subTest(content=content):
+                self.assertFalse(self.single.notify_existing_instance())
+        self.assertEqual(self.scripts, [])
+
+    def test_activate_pid_reports_a_missing_process(self):
+        apps = {42: NS(activateWithOptions_=lambda _options: True)}
+        appkit = NS(NSRunningApplication=NS(runningApplicationWithProcessIdentifier_=apps.get),
+                    NSApplicationActivateIgnoringOtherApps=2)
+        with patch.dict(sys.modules, {"AppKit": appkit}):
+            self.assertTrue(self.mac.activate_pid(42))
+            self.assertFalse(self.mac.activate_pid(43))
 
 
 @unittest.skipUnless(IS_MACOS, "macos_platform needs fcntl")

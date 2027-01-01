@@ -50,7 +50,7 @@ def notify_existing_instance(title: str = VOICE_NAME, wait_s: float = 2.5) -> bo
     """Show the existing topmost window without activating it. Returns found."""
     if sys.platform != "win32":
         import macos_platform
-        return macos_platform.notify_existing_app(title)
+        return macos_platform.notify_existing_app(MUTEX_NAME)
     try:
         u32 = ctypes.windll.user32
         u32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]

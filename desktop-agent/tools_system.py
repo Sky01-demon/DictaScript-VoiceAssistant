@@ -785,15 +785,11 @@ def _window_list(args, ctx):
     pf = str(args.get("process_name") or "").strip().lower()
     limit = int(args.get("max_results") or 50)
     if sys.platform == 'darwin':
-        import macos_platform
-        fg_info = macos_platform.active_window() if hasattr(macos_platform, 'active_window') else None
-        fg = int((fg_info or {}).get("hwnd") or 0)
-        if not fg:
-            try:
-                import macos_ax
-                fg = int((macos_ax.foreground_window_macos() or {}).get("hwnd") or 0)
-            except Exception:
-                fg = 0
+        try:
+            import macos_ax
+            fg = int((macos_ax.foreground_window_macos() or {}).get("hwnd") or 0)
+        except Exception:
+            fg = 0
     else:
         fg = int(_u32.GetForegroundWindow() or 0)
     rows: list[dict[str, Any]] = []

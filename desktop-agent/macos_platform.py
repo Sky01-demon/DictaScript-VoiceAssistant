@@ -6,9 +6,8 @@ Provides native macOS equivalents for Windows-only subsystems:
 - Keychain-backed authenticated secret protection (via /usr/bin/security)
 - POSIX fcntl.flock single-instance guard
 - Native /usr/bin/say interruptible TTS
-- Screen metrics, cursor, window listing, clipboard, screenshot, and open helpers
-  via Quartz (PyObjC) and native macOS CLI tools (osascript, pbcopy/pbpaste,
-  screencapture, open, ps).
+- Screen metrics, cursor, window listing, clipboard, and open helpers via Quartz
+  (PyObjC) and native macOS CLI tools (osascript, pbcopy/pbpaste, open, ps).
 
 This module is only invoked on macOS (sys.platform == "darwin"); Windows code
 paths remain 100% untouched.
@@ -307,12 +306,26 @@ def release_gui_lock(name: str) -> None:
                 pass
 
 
-def notify_existing_app(title: str = "DictaScript") -> bool:
-    """Ask macOS to bring an existing DictaScript window forward."""
-    safe = str(title or "DictaScript").replace('"', "").replace("\\", "")
+def _lock_holder_pid(name: str) -> int:
+    """PID that the running instance wrote into its lock file, or 0."""
+    try:
+        return int(_lock_path_for(name).read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        return 0
+
+
+def notify_existing_app(lock_name: str) -> bool:
+    """Bring the instance that holds ``lock_name`` forward.
+
+    The process is matched by PID. Its name is no use: the main DictaScript app
+    is called "DictaScript" too.
+    """
+    pid = _lock_holder_pid(lock_name)
+    if pid <= 0:
+        return False
     script = (
-        f'tell application "System Events" to set frontmost of '
-        f'(first process whose name contains "{safe}") to true'
+        'tell application "System Events" to set frontmost of '
+        f'(first process whose unix id is {pid}) to true'
     )
     try:
         res = subprocess.run(
@@ -489,16 +502,6 @@ def clipboard_set(text: str) -> bool:
     return res.returncode == 0
 
 
-def screenshot_to_file(path: str | Path, region: tuple[int, int, int, int] | None = None) -> bool:
-    cmd = ["/usr/sbin/screencapture", "-x"]
-    if region is not None:
-        x, y, w, h = (int(v) for v in region)
-        cmd.extend(["-R", f"{x},{y},{w},{h}"])
-    cmd.append(str(path))
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False)
-    return res.returncode == 0 and Path(path).is_file()
-
-
 def list_windows() -> list[dict[str, Any]]:
     windows: list[dict[str, Any]] = []
     try:
@@ -544,31 +547,6 @@ def activate_pid(pid: int) -> bool:
         return bool(app.activateWithOptions_(NSApplicationActivateIgnoringOtherApps))
     except Exception:
         return False
-
-
-def active_window() -> dict[str, Any]:
-    script = (
-        'tell application "System Events"\n'
-        '  set p to first process whose frontmost is true\n'
-        '  set pname to name of p\n'
-        '  set wname to ""\n'
-        '  try\n'
-        '    set wname to name of front window of p\n'
-        '  end try\n'
-        '  return pname & "||" & wname\n'
-        'end tell'
-    )
-    try:
-        res = subprocess.run(
-            ["/usr/bin/osascript", "-e", script],
-            capture_output=True, text=True, timeout=3, check=False,
-        )
-        if res.returncode == 0 and "||" in res.stdout:
-            proc, title = res.stdout.strip().split("||", 1)
-            return {"process": proc, "title": title or proc, "hwnd": 0}
-    except Exception:
-        pass
-    return {"process": "", "title": "", "hwnd": 0}
 
 
 def list_processes() -> list[dict[str, Any]]:
