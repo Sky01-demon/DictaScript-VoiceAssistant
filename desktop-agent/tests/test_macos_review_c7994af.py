@@ -20,6 +20,9 @@ for _p in (str(ROOT), str(SRC_PYTHON)):
 
 IS_MACOS = sys.platform == "darwin"
 
+# Opt-in: these tests move real windows, open a test window or write to the login Keychain.
+LIVE_GUI = os.environ.get("DICTASCRIPT_LIVE_GUI_TESTS") == "1"
+
 
 def _ctx():
     from tool_registry import ToolContext
@@ -465,7 +468,7 @@ class VerificationHonestyTests(unittest.TestCase):
             self.assertNotEqual(k1, k2)
 
 
-@unittest.skipUnless(IS_MACOS, "macOS only")
+@unittest.skipUnless(IS_MACOS and LIVE_GUI, "macOS only; set DICTASCRIPT_LIVE_GUI_TESTS=1 to open a window")
 class RealDuplicateControlTests(unittest.TestCase):
     """Real duplicate controls in a real AppKit window; does not patch _find_matching_ax."""
 

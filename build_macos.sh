@@ -4,30 +4,32 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT"
 
-PYTHON_BIN="${PYTHON_BIN:-}"
-if [[ -z "$PYTHON_BIN" ]]; then
-  for cand in "$ROOT/.venv/bin/python" "$(command -v python3.12 || true)" "$(command -v python3 || true)"; do
-    if [[ -n "$cand" && -x "$cand" ]]; then
-      PYTHON_BIN="$cand"
-      break
-    fi
-  done
-fi
-if [[ -z "$PYTHON_BIN" ]]; then
-  echo "ERROR: no python3.12 / python3 found; set PYTHON_BIN=/path/to/python3.12" >&2
-  exit 1
-fi
+die() { echo "ERROR: $*" >&2; exit 1; }
 
-if [[ ! -d "$ROOT/.venv" ]]; then
-  echo "==> Creating .venv with $PYTHON_BIN"
-  if command -v uv >/dev/null 2>&1; then
-    uv venv --python "$PYTHON_BIN" "$ROOT/.venv"
-  else
-    "$PYTHON_BIN" -m venv "$ROOT/.venv"
-  fi
-fi
+[[ "$(uname -s)" == "Darwin" ]] || die "build_macos.sh must run on macOS"
+
+# pyproject.toml and the hash-locked requirements target exactly this version.
+PY_VERSION="3.12"
+is_supported_python() {
+  [[ "$("$1" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null)" == "$PY_VERSION" ]]
+}
 
 VENV_PY="$ROOT/.venv/bin/python"
+if [[ ! -d "$ROOT/.venv" ]]; then
+  PYTHON_BIN="${PYTHON_BIN:-$(command -v "python$PY_VERSION" || command -v python3 || true)}"
+  if [[ -n "$PYTHON_BIN" ]] && is_supported_python "$PYTHON_BIN"; then
+    echo "==> Creating .venv with $PYTHON_BIN"
+    if command -v uv >/dev/null 2>&1; then
+      uv venv --python "$PYTHON_BIN" "$ROOT/.venv"
+    else
+      "$PYTHON_BIN" -m venv "$ROOT/.venv"
+    fi
+  else
+    die "Python $PY_VERSION is required (found: ${PYTHON_BIN:-none}); set PYTHON_BIN=/path/to/python$PY_VERSION"
+  fi
+fi
+is_supported_python "$VENV_PY" || die "$ROOT/.venv is missing or not Python $PY_VERSION; remove it and re-run"
+
 if [[ "${SKIP_INSTALL:-0}" != "1" ]]; then
   echo "==> Installing macOS dependencies"
   if command -v uv >/dev/null 2>&1; then
@@ -40,9 +42,11 @@ fi
 echo "==> Bytecode compilation check"
 "$VENV_PY" -m compileall -q desktop-agent src-python
 
-echo "==> Running macOS compatibility + tool registry tests"
+# Headless by default. Set DICTASCRIPT_LIVE_GUI_TESTS=1 to also run the tests that
+# move real windows, open a test window and write to the login Keychain.
+echo "==> Running macOS tests"
 PYTHONPATH="$ROOT/desktop-agent:$ROOT/src-python" DICTASCRIPT_KEYCHAIN_BACKEND=memory \
-  "$VENV_PY" -m pytest desktop-agent/tests/test_macos_compat.py desktop-agent/tests/test_macos_tool_registry.py desktop-agent/tests/test_macos_review_c7994af.py -q
+  "$VENV_PY" -m pytest desktop-agent/tests/test_macos_*.py -q
 
 echo "==> Verifying offline model SHA-256 hashes (all 3 files)"
 "$VENV_PY" - "$ROOT" <<'PYEOF'
@@ -55,20 +59,18 @@ out_dir = root / "models" / "sensevoice-int8"
 for name, expected in dm.EXPECTED_SHA256.items():
     f = out_dir / name
     if not f.is_file() or f.stat().st_size == 0:
-        raise SystemExit(f"ERROR: missing or empty model file: {f}")
+        raise SystemExit(f"ERROR: missing or empty model file: {f}\nRun: .venv/bin/python scripts/download_models.py")
     got = dm.sha256_file(f)
     if got != expected:
         raise SystemExit(f"ERROR: SHA-256 mismatch for {name}: got {got[:16]}... expected {expected[:16]}...")
     print(f"  [ok] {name}: {f.stat().st_size:,} bytes")
 PYEOF
 
-MODEL_DATA_ARGS=()
-if [ -f "$ROOT/models/sensevoice-int8/model.int8.onnx" ] && [ -f "$ROOT/models/sensevoice-int8/tokens.txt" ] && [ -f "$ROOT/models/sensevoice-int8/silero_vad.onnx" ]; then
-  echo "==> Bundling local offline SenseVoice + Silero VAD models into .app"
-  MODEL_DATA_ARGS+=(--add-data "$ROOT/models/sensevoice-int8:models/sensevoice-int8")
-fi
+# Same version source as the Windows installer (scripts/build_installer.py).
+APP_VERSION="$("$VENV_PY" -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["version"])' "$ROOT/src-tauri/tauri.conf.json")"
+[[ "$APP_VERSION" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || die "unexpected version in src-tauri/tauri.conf.json: $APP_VERSION"
 
-echo "==> Building macOS DictaScript.app bundle with PyInstaller"
+echo "==> Building macOS DictaScript.app $APP_VERSION with PyInstaller"
 rm -rf "$ROOT/build/DictaScript" "$ROOT/dist/DictaScript" "$ROOT/dist/DictaScript.app"
 "$VENV_PY" -m PyInstaller \
   --noconfirm \
@@ -77,11 +79,12 @@ rm -rf "$ROOT/build/DictaScript" "$ROOT/dist/DictaScript" "$ROOT/dist/DictaScrip
   --onedir \
   --name DictaScript \
   --osx-bundle-identifier com.dictascript.voiceassistant \
+  --icon "$ROOT/desktop-agent/assets/voice-assistant.png" \
   --paths "$ROOT/desktop-agent" \
   --paths "$ROOT/src-python" \
   --add-data "$ROOT/desktop-agent/web:web" \
   --add-data "$ROOT/desktop-agent/assets:assets" \
-  ${MODEL_DATA_ARGS[@]+"${MODEL_DATA_ARGS[@]}"} \
+  --add-data "$ROOT/models/sensevoice-int8:models/sensevoice-int8" \
   --hidden-import macos_platform \
   --hidden-import macos_ax \
   --hidden-import macos_office \
@@ -110,14 +113,18 @@ rm -rf "$ROOT/build/DictaScript" "$ROOT/dist/DictaScript" "$ROOT/dist/DictaScrip
   --exclude-module pythonnet \
   "$ROOT/desktop-agent/webui.py"
 
-echo "==> Patching Info.plist privacy usage descriptions"
+echo "==> Patching Info.plist (version + privacy usage descriptions)"
 PLIST="$ROOT/dist/DictaScript.app/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Delete :NSMicrophoneUsageDescription" "$PLIST" >/dev/null 2>&1 || true
-/usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string DictaScript 需要访问麦克风以录制你的语音指令。" "$PLIST"
-/usr/libexec/PlistBuddy -c "Delete :NSAppleEventsUsageDescription" "$PLIST" >/dev/null 2>&1 || true
-/usr/libexec/PlistBuddy -c "Add :NSAppleEventsUsageDescription string DictaScript 需要控制其他应用以执行自动化操作。" "$PLIST"
-/usr/libexec/PlistBuddy -c "Delete :NSAudioCaptureUsageDescription" "$PLIST" >/dev/null 2>&1 || true
-/usr/libexec/PlistBuddy -c "Add :NSAudioCaptureUsageDescription string DictaScript 需要采集系统音频以进行语音识别。" "$PLIST"
+set_plist_string() {
+  /usr/libexec/PlistBuddy -c "Delete :$1" "$PLIST" >/dev/null 2>&1 || true
+  /usr/libexec/PlistBuddy -c "Add :$1 string $2" "$PLIST"
+}
+# PyInstaller's command line cannot set the version and writes 0.0.0.
+set_plist_string CFBundleShortVersionString "$APP_VERSION"
+set_plist_string CFBundleVersion "$APP_VERSION"
+set_plist_string NSMicrophoneUsageDescription "DictaScript 需要访问麦克风以录制你的语音指令。"
+set_plist_string NSAppleEventsUsageDescription "DictaScript 需要控制其他应用以执行自动化操作。"
+set_plist_string NSAudioCaptureUsageDescription "DictaScript 需要采集系统音频以进行语音识别。"
 
 echo "==> Bundling license texts into the .app"
 LIC_DIR="$ROOT/dist/DictaScript.app/Contents/Resources/licenses"
@@ -154,7 +161,13 @@ for dist in sorted(metadata.distributions(), key=lambda d: (d.metadata["Name"] o
 (out / "inventory.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 PYEOF
 
-echo "==> Re-signing bundle (ad-hoc)"
-/usr/bin/codesign --force --deep --sign - "$ROOT/dist/DictaScript.app"
+# An ad-hoc signature changes on every build, so macOS asks again for Accessibility,
+# Microphone and Keychain access. Set CODESIGN_IDENTITY to a certificate to keep them.
+CODESIGN_IDENTITY="${CODESIGN_IDENTITY:--}"
+echo "==> Re-signing bundle (identity: $CODESIGN_IDENTITY)"
+# Extended attributes (Finder info, iCloud Drive) make codesign refuse the bundle.
+/usr/bin/xattr -cr "$ROOT/dist/DictaScript.app"
+/usr/bin/codesign --force --deep --sign "$CODESIGN_IDENTITY" "$ROOT/dist/DictaScript.app"
+/usr/bin/codesign --verify --deep --strict "$ROOT/dist/DictaScript.app"
 
-echo "==> Built: $ROOT/dist/DictaScript.app"
+echo "==> Built: $ROOT/dist/DictaScript.app ($APP_VERSION)"

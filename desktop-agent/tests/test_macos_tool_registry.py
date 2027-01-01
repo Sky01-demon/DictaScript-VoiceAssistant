@@ -27,6 +27,9 @@ for _p in (str(ROOT), str(SRC_PYTHON)):
 
 IS_MACOS = sys.platform == "darwin"
 
+# Opt-in: these tests move real windows, open a test window or write to the login Keychain.
+LIVE_GUI = os.environ.get("DICTASCRIPT_LIVE_GUI_TESTS") == "1"
+
 
 def _has_pyobjc() -> bool:
     if not IS_MACOS:
@@ -119,6 +122,7 @@ class ToolRegistryMacOSTests(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertEqual(res["error_code"], "E_WINDOW_NOT_FOUND")
 
+    @unittest.skipUnless(LIVE_GUI, "set DICTASCRIPT_LIVE_GUI_TESTS=1 to move a real window")
     def test_window_arrange_with_hwnd_list_verifies_or_reports_failure(self):
         win = _target_window()
         if win is None:
@@ -552,6 +556,7 @@ class MacOSSayAndKeychainTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 macos_platform._load_or_create_master_key()
 
+    @unittest.skipUnless(LIVE_GUI, "set DICTASCRIPT_LIVE_GUI_TESTS=1 to use the login Keychain")
     def test_real_keychain_roundtrip(self):
         """Real Security.framework creation + readback (uses a throwaway service name)."""
         import macos_platform
